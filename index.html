@@ -24,6 +24,9 @@
           <span class="dot"></span>
           <span id="header-student-label">Invité · Débutant (初級)</span>
         </div>
+        <button type="button" class="usage-pill" id="btn-usage-badge" title="Consommation & coût estimé / 利用状況・推定コスト">
+          <span id="header-usage-text">💶 0,00 €</span>
+        </button>
         <button type="button" class="btn btn-icon" id="btn-open-settings" aria-label="Paramètres / 設定">
           <span aria-hidden="true">⚙️</span>
           <span class="btn-bilingual">
@@ -169,14 +172,25 @@
               <button type="button" class="seg-btn" id="btn-eco-lang-ja" data-lang="ja-JP">🇯🇵 JA</button>
             </div>
 
+            <select id="eco-tts-select" class="toolbar-select" aria-label="Moteur vocal / 音声エンジン">
+              <option value="gemini-3.8-flash-lite-tts">🎙️ Voix Jarvis (Gemini TTS)</option>
+              <option value="gemini-3.8-flash-tts">✨ Voix Jarvis HD (Gemini TTS)</option>
+              <option value="browser">💻 Voix Navigateur (0 €)</option>
+            </select>
+
             <button type="button" class="btn btn-small btn-secondary" id="btn-eco-autospeak" aria-pressed="true">
               <span aria-hidden="true">🔊</span>
-              <span id="eco-autospeak-label">Lecture auto : ON / 自動読み上げ</span>
+              <span id="eco-autospeak-label">Lecture auto : ON</span>
+            </button>
+
+            <button type="button" class="btn btn-small btn-secondary" id="btn-eco-mute" aria-pressed="false" title="Couper ou réactiver le son / ミュート切替">
+              <span aria-hidden="true" id="eco-mute-icon">🔊</span>
+              <span id="eco-mute-label">Son actif</span>
             </button>
 
             <button type="button" class="btn btn-small btn-secondary" id="btn-eco-speed">
               <span aria-hidden="true">🐢</span>
-              <span id="eco-speed-label">Vitesse : 0.9x</span>
+              <span id="eco-speed-label">Vitesse : 1x</span>
             </button>
           </div>
 
@@ -292,6 +306,17 @@
           </div>
         </div>
 
+        <!-- Monthly Consumption & Cost Card -->
+        <div class="dash-card usage-card" id="progress-usage-card">
+          <div class="card-header">
+            <h3>Consommation & Coût estimé <span class="ja-sub">今月の利用状況・推定コスト</span></h3>
+            <button type="button" class="btn btn-small btn-secondary" id="btn-progress-open-billing">
+              ⚙️ Facturation / 課金設定
+            </button>
+          </div>
+          <div id="progress-usage-body"></div>
+        </div>
+
         <!-- Sessions History -->
         <div class="dash-card">
           <div class="card-header">
@@ -354,9 +379,35 @@
 
         <div class="form-group">
           <label for="setting-voice">
-            Voix de Jarvis (Mode Live) <span class="ja-sub">Jarvisの声 (ライブモード)</span>
+            Voix de Jarvis (Mode Live & TTS) <span class="ja-sub">Jarvisの声</span>
           </label>
           <select id="setting-voice"></select>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-eco-tts-engine">
+            Synthèse vocale du Mode Économique <span class="ja-sub">エコモードの読み上げ音声</span>
+          </label>
+          <select id="setting-eco-tts-engine">
+            <option value="gemini-3.8-flash-lite-tts">🎙️ Voix Jarvis — Gemini TTS Lite ($0.50 / $6.00 par 1M tokens)</option>
+            <option value="gemini-3.8-flash-tts">✨ Voix Jarvis HD — Gemini TTS ($0.50 / $9.00 par 1M tokens)</option>
+            <option value="browser">💻 Voix Navigateur — Gratuit (0 €) / ブラウザ音声（無料）</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="setting-browser-voice-fr">
+              Voix navigateur — Français <span class="ja-sub">ブラウザ音声 (仏語)</span>
+            </label>
+            <select id="setting-browser-voice-fr"></select>
+          </div>
+          <div class="form-group">
+            <label for="setting-browser-voice-ja">
+              Voix navigateur — Japonais <span class="ja-sub">ブラウザ音声 (日本語)</span>
+            </label>
+            <select id="setting-browser-voice-ja"></select>
+          </div>
         </div>
 
         <details class="advanced-details">
@@ -372,6 +423,42 @@
             </div>
           </div>
         </details>
+
+        <hr class="divider">
+
+        <div class="billing-section">
+          <h3>Facturation & Suivi des coûts <span class="ja-sub">課金設定・コスト計測</span></h3>
+          <div class="form-group">
+            <label for="setting-billing-mode">
+              Type de compte API <span class="ja-sub">APIプラン種別</span>
+            </label>
+            <select id="setting-billing-mode">
+              <option value="paid">Mode Payant / Crédits Google AI Pro / 有料・クレジット</option>
+              <option value="free">Mode Gratuit (Free Tier — 0 €) / 無料枠</option>
+            </select>
+          </div>
+
+          <div class="form-row" id="billing-paid-fields">
+            <div class="form-group">
+              <label for="setting-credit-usd">
+                Crédit mensuel offert (USD) <span class="ja-sub">月間無料クレジット</span>
+              </label>
+              <input type="number" id="setting-credit-usd" min="0" step="0.50" value="10.00">
+            </div>
+            <div class="form-group">
+              <label for="setting-usd-eur">
+                Taux de change USD → EUR <span class="ja-sub">為替レート</span>
+              </label>
+              <input type="number" id="setting-usd-eur" min="0.01" step="0.01" value="0.92">
+            </div>
+          </div>
+
+          <div class="billing-reset-row">
+            <button type="button" class="btn btn-small btn-danger" id="btn-reset-monthly-usage">
+              🔄 Réinitialiser le compteur du mois / 今月のカウンターをリセット
+            </button>
+          </div>
+        </div>
 
         <hr class="divider">
 
@@ -414,9 +501,32 @@
     </div>
   </div>
 
+  <!-- MODAL: USAGE & COST DETAIL -->
+  <div class="modal-backdrop hidden" id="modal-usage" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="usage-title">💶 Consommation & Coût estimé <span class="ja-sub">利用状況・推定コスト</span></h2>
+        <button type="button" class="btn-close" id="btn-close-usage" aria-label="Fermer">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="usage-modal-body"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-usage-open-settings">
+            ⚙️ Paramètres de facturation / 課金設定
+          </button>
+          <button type="button" class="btn btn-primary" id="btn-usage-close-ok">
+            Fermer / 閉じる
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
+  <script src="./usage.js"></script>
   <script src="./memory.js"></script>
   <script src="./live-client.js"></script>
   <script src="./app.js"></script>

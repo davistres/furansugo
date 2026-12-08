@@ -25,6 +25,13 @@
     avance: { fr: 'Avancé', ja: '上級' }
   };
 
+  function normalizeSpeechRate(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return 1;
+    if (val >= 0.93) return 1;
+    if (val >= 0.78) return 0.85;
+    return 0.7;
+  }
+
   function getDefaultSettings() {
     return {
       apiKey: '',
@@ -33,8 +40,14 @@
       voice: 'Aoede',
       liveModel: 'gemini-4-live',
       textModel: 'gemini-4-hydrogen',
-      speechRate: 0.9,
-      autoSpeakEco: true
+      speechRate: 1,
+      autoSpeakEco: true,
+      ecoTtsEngine: 'gemini-3.8-flash-lite-tts', // 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts' | 'browser'
+      browserVoiceFr: '',
+      browserVoiceJa: '',
+      billingMode: 'paid', // 'free' | 'paid'
+      monthlyCreditUsd: 10.00,
+      usdToEur: 0.92
     };
   }
 
@@ -60,10 +73,22 @@
         ...(parsed && typeof parsed === 'object' ? parsed : {}),
         level: LEVEL_LABELS[parsed?.level] ? parsed.level : defaults.level,
         voice: VOICES.some((v) => v.id === parsed?.voice) ? parsed.voice : defaults.voice,
-        speechRate: typeof parsed?.speechRate === 'number' && parsed.speechRate >= 0.5 && parsed.speechRate <= 1.5
-          ? parsed.speechRate
+        speechRate: typeof parsed?.speechRate === 'number'
+          ? normalizeSpeechRate(parsed.speechRate)
           : defaults.speechRate,
-        autoSpeakEco: typeof parsed?.autoSpeakEco === 'boolean' ? parsed.autoSpeakEco : defaults.autoSpeakEco
+        autoSpeakEco: typeof parsed?.autoSpeakEco === 'boolean' ? parsed.autoSpeakEco : defaults.autoSpeakEco,
+        ecoTtsEngine: ['browser', 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'].includes(parsed?.ecoTtsEngine)
+          ? parsed.ecoTtsEngine
+          : defaults.ecoTtsEngine,
+        browserVoiceFr: typeof parsed?.browserVoiceFr === 'string' ? parsed.browserVoiceFr : defaults.browserVoiceFr,
+        browserVoiceJa: typeof parsed?.browserVoiceJa === 'string' ? parsed.browserVoiceJa : defaults.browserVoiceJa,
+        billingMode: parsed?.billingMode === 'free' ? 'free' : 'paid',
+        monthlyCreditUsd: typeof parsed?.monthlyCreditUsd === 'number' && parsed.monthlyCreditUsd >= 0
+          ? parsed.monthlyCreditUsd
+          : defaults.monthlyCreditUsd,
+        usdToEur: typeof parsed?.usdToEur === 'number' && parsed.usdToEur > 0
+          ? parsed.usdToEur
+          : defaults.usdToEur
       };
     } catch (_) {
       return defaults;
@@ -270,6 +295,13 @@
     }
 
     const data = await response.json();
+    if (global.JarvisUsage) {
+      global.JarvisUsage.recordRestUsage({
+        category: 'memory',
+        model,
+        usageMetadata: data?.usageMetadata
+      });
+    }
     const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
     if (!rawText) {
       throw new Error('Réponse vide du modèle lors de la génération du bilan.');
@@ -431,9 +463,16 @@
         studentName: settings.studentName || '',
         level: settings.level || 'debutant',
         voice: settings.voice || 'Aoede',
-        speechRate: settings.speechRate || 0.9
+        speechRate: settings.speechRate || 1,
+        ecoTtsEngine: settings.ecoTtsEngine || 'gemini-3.8-flash-lite-tts',
+        browserVoiceFr: settings.browserVoiceFr || '',
+        browserVoiceJa: settings.browserVoiceJa || '',
+        billingMode: settings.billingMode || 'paid',
+        monthlyCreditUsd: typeof settings.monthlyCreditUsd === 'number' ? settings.monthlyCreditUsd : 10.00,
+        usdToEur: typeof settings.usdToEur === 'number' ? settings.usdToEur : 0.92
       },
-      progress
+      progress,
+      usage: global.JarvisUsage ? global.JarvisUsage.exportUsageData() : null
     };
   }
 
@@ -461,11 +500,33 @@
         level: LEVEL_LABELS[parsed.profile.level] ? parsed.profile.level : currentSettings.level,
         voice: VOICES.some((v) => v.id === parsed.profile.voice) ? parsed.profile.voice : currentSettings.voice,
         speechRate: typeof parsed.profile.speechRate === 'number'
-          ? parsed.profile.speechRate
+          ? normalizeSpeechRate(parsed.profile.speechRate)
           : currentSettings.speechRate,
+        ecoTtsEngine: ['browser', 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'].includes(parsed.profile.ecoTtsEngine)
+          ? parsed.profile.ecoTtsEngine
+          : currentSettings.ecoTtsEngine,
+        browserVoiceFr: typeof parsed.profile.browserVoiceFr === 'string'
+          ? parsed.profile.browserVoiceFr
+          : currentSettings.browserVoiceFr,
+        browserVoiceJa: typeof parsed.profile.browserVoiceJa === 'string'
+          ? parsed.profile.browserVoiceJa
+          : currentSettings.browserVoiceJa,
+        billingMode: parsed.profile.billingMode === 'free' || parsed.profile.billingMode === 'paid'
+          ? parsed.profile.billingMode
+          : currentSettings.billingMode,
+        monthlyCreditUsd: typeof parsed.profile.monthlyCreditUsd === 'number' && parsed.profile.monthlyCreditUsd >= 0
+          ? parsed.profile.monthlyCreditUsd
+          : currentSettings.monthlyCreditUsd,
+        usdToEur: typeof parsed.profile.usdToEur === 'number' && parsed.profile.usdToEur > 0
+          ? parsed.profile.usdToEur
+          : currentSettings.usdToEur,
         // Always keep existing local apiKey intact
         apiKey: currentSettings.apiKey
       });
+    }
+
+    if (parsed.usage && typeof parsed.usage === 'object' && global.JarvisUsage) {
+      global.JarvisUsage.importUsageData(parsed.usage);
     }
 
     return { settings: nextSettings, progress: nextProgress };

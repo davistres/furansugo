@@ -8,6 +8,7 @@
 
   const Memory = global.JarvisMemory;
   const LiveClient = global.JarvisLiveClient;
+  const Usage = global.JarvisUsage;
 
   const state = {
     settings: Memory.loadSettings(),
@@ -26,7 +27,18 @@
       sending: false,
       recognition: null,
       listening: false,
-      history: [] // { role: 'user'|'model', text }
+      history: [], // { role: 'user'|'model', text }
+      audioCache: new Map(), // idx -> { url, voice, model }
+      player: {
+        idx: null,
+        mode: null, // 'gemini' | 'browser' | null
+        status: 'idle', // 'idle' | 'loading' | 'playing' | 'paused'
+        muted: false,
+        audio: null,
+        token: 0,
+        browserSegments: [],
+        browserSegIdx: 0
+      }
     },
     session: {
       running: false,
@@ -42,7 +54,7 @@
 
   function cacheDom() {
     const ids = [
-      'header-student-label', 'btn-open-settings',
+      'header-student-label', 'btn-usage-badge', 'header-usage-text', 'btn-open-settings',
       'env-banner', 'env-banner-text', 'btn-banner-settings',
       'tab-live', 'tab-eco', 'tab-progress',
       'panel-live', 'panel-eco', 'panel-progress',
@@ -52,18 +64,25 @@
       'btn-live-mute', 'live-mute-icon', 'live-mute-fr', 'live-mute-ja',
       'btn-live-finish', 'live-turn-count', 'live-transcript',
       'live-text-form', 'live-text-input', 'btn-live-send-text',
-      'btn-eco-lang-fr', 'btn-eco-lang-ja', 'btn-eco-autospeak', 'eco-autospeak-label',
+      'btn-eco-lang-fr', 'btn-eco-lang-ja', 'eco-tts-select', 'btn-eco-autospeak', 'eco-autospeak-label',
+      'btn-eco-mute', 'eco-mute-icon', 'eco-mute-label',
       'btn-eco-speed', 'eco-speed-label', 'eco-timer', 'btn-eco-finish',
       'eco-messages', 'eco-starter-chips', 'eco-form', 'btn-eco-mic', 'eco-mic-label',
       'eco-input', 'btn-eco-send',
       'kpi-total-time', 'kpi-sessions-count', 'kpi-vocab-count', 'kpi-level',
       'next-suggestion-text', 'btn-toggle-compact-profile', 'compact-profile-box',
-      'vocab-search', 'vocab-list', 'focus-list', 'sessions-list',
+      'vocab-search', 'vocab-list', 'focus-list',
+      'progress-usage-card', 'btn-progress-open-billing', 'progress-usage-body',
+      'sessions-list',
       'modal-settings', 'btn-close-settings', 'btn-cancel-settings', 'settings-form',
       'setting-api-key', 'btn-toggle-key-vis', 'setting-student-name', 'setting-level',
-      'setting-voice', 'setting-live-model', 'setting-text-model',
+      'setting-voice', 'setting-eco-tts-engine', 'setting-browser-voice-fr', 'setting-browser-voice-ja',
+      'setting-live-model', 'setting-text-model',
+      'setting-billing-mode', 'billing-paid-fields', 'setting-credit-usd', 'setting-usd-eur',
+      'btn-reset-monthly-usage',
       'btn-export-json', 'btn-import-json', 'input-import-file',
       'modal-summary', 'btn-close-summary', 'summary-modal-body',
+      'modal-usage', 'btn-close-usage', 'usage-modal-body', 'btn-usage-open-settings', 'btn-usage-close-ok',
       'toast-container'
     ];
     for (const id of ids) {
@@ -191,6 +210,8 @@
 
   function resetSessionState() {
     pauseSessionTimer();
+    stopEcoAudio();
+    clearEcoAudioCache();
     state.session.elapsedSeconds = 0;
     state.session.transcript = [];
     state.liveDraft = { user: '', model: '', activeRole: null };
@@ -339,9 +360,7 @@
     if (state.eco.listening) {
       stopEcoRecognition();
     }
-    if (global.speechSynthesis) {
-      global.speechSynthesis.cancel();
-    }
+    stopAllTtsPlayback();
 
     state.liveMuted = false;
     updateMuteButtonUI();
@@ -398,6 +417,25 @@
       onTurnComplete: () => {
         finalizeLiveDraft();
         renderLiveTranscript();
+      },
+      onUsageMetadata: (usage) => {
+        if (Usage) {
+          Usage.recordLiveUsage({
+            model: state.settings.liveModel || 'gemini-4-live',
+            usageMetadata: usage
+          });
+          refreshUsageUI();
+        }
+      },
+      onUsageFallback: ({ inputAudioSeconds, outputAudioSeconds }) => {
+        if (Usage) {
+          Usage.recordLiveFallbackEstimate({
+            model: state.settings.liveModel || 'gemini-4-live',
+            inputAudioSeconds,
+            outputAudioSeconds
+          });
+          refreshUsageUI();
+        }
       },
       onError: (msg) => {
         showToast(msg, 'error');
@@ -482,32 +520,431 @@
     return segments;
   }
 
-  function speakBilingual(text, customRate) {
-    if (!global.speechSynthesis) return;
-    global.speechSynthesis.cancel();
+  function scoreBrowserVoice(voice, langPrefix) {
+    let score = 0;
+    const name = String(voice.name || '');
+    const lang = String(voice.lang || '').toLowerCase();
+    if (/natural/i.test(name)) score += 100;
+    if (/online/i.test(name)) score += 80;
+    if (/google/i.test(name)) score += 60;
+    if (!voice.localService) score += 20;
+    if (langPrefix === 'fr' && lang === 'fr-fr') score += 10;
+    if (langPrefix === 'ja' && lang === 'ja-jp') score += 10;
+    return score;
+  }
 
-    const rate = typeof customRate === 'number' ? customRate : (state.settings.speechRate || 0.9);
-    const voices = global.speechSynthesis.getVoices ? global.speechSynthesis.getVoices() : [];
-    const frVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('fr')) || null;
-    const jaVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ja')) || null;
+  function getSortedBrowserVoices(langPrefix) {
+    if (!global.speechSynthesis || typeof global.speechSynthesis.getVoices !== 'function') {
+      return [];
+    }
+    return global.speechSynthesis
+      .getVoices()
+      .filter((v) => v.lang && v.lang.toLowerCase().startsWith(langPrefix))
+      .slice()
+      .sort((a, b) => scoreBrowserVoice(b, langPrefix) - scoreBrowserVoice(a, langPrefix));
+  }
 
-    const segments = splitBilingualSegments(text);
-    for (const seg of segments) {
-      if (!/[a-zA-ZÀ-ÿ0-9\u3040-\u30FF\u4E00-\u9FFF]/.test(seg.text)) continue;
+  function pickBestBrowserVoice(langPrefix, savedVoiceUri) {
+    const candidates = getSortedBrowserVoices(langPrefix);
+    if (candidates.length === 0) return null;
+    if (savedVoiceUri) {
+      const exact = candidates.find((v) => v.voiceURI === savedVoiceUri || v.name === savedVoiceUri);
+      if (exact) return exact;
+    }
+    return candidates[0];
+  }
+
+  function populateBrowserVoicesDropdowns() {
+    if (!dom['setting-browser-voice-fr'] || !dom['setting-browser-voice-ja']) return;
+    const fillSelect = (selectEl, langPrefix, savedVal) => {
+      const voices = getSortedBrowserVoices(langPrefix);
+      const autoLabel = langPrefix === 'fr'
+        ? 'Automatique (meilleure voix FR) / 自動選択'
+        : 'Automatique (meilleure voix JA) / 自動選択';
+      const opts = [`<option value="">${escapeHtml(autoLabel)}</option>`];
+      for (const v of voices) {
+        const tag = v.localService ? 'Local' : 'Online/Natural';
+        opts.push(`<option value="${escapeHtml(v.voiceURI)}">${escapeHtml(v.name)} (${escapeHtml(v.lang)} · ${tag})</option>`);
+      }
+      selectEl.innerHTML = opts.join('');
+      selectEl.value = savedVal && voices.some((v) => v.voiceURI === savedVal) ? savedVal : '';
+    };
+    fillSelect(dom['setting-browser-voice-fr'], 'fr', state.settings.browserVoiceFr);
+    fillSelect(dom['setting-browser-voice-ja'], 'ja', state.settings.browserVoiceJa);
+  }
+
+  function clearEcoAudioCache() {
+    for (const entry of state.eco.audioCache.values()) {
+      if (entry && entry.url) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch (_) {}
+      }
+    }
+    state.eco.audioCache.clear();
+  }
+
+  function pcmBase64ToWavBlobUrl(base64, mimeType) {
+    const binary = global.atob(base64);
+    const pcmBytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      pcmBytes[i] = binary.charCodeAt(i);
+    }
+
+    const mimeLower = String(mimeType || '').toLowerCase();
+    if (mimeLower.includes('wav') || mimeLower.includes('mpeg') || mimeLower.includes('mp3') || mimeLower.includes('ogg')) {
+      return URL.createObjectURL(new Blob([pcmBytes], { type: mimeType }));
+    }
+
+    const rateMatch = mimeLower.match(/rate=(\d+)/);
+    const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+    const blockAlign = numChannels * (bitsPerSample / 8);
+    const dataSize = pcmBytes.byteLength;
+
+    const header = new ArrayBuffer(44);
+    const view = new DataView(header);
+    const writeAscii = (offset, str) => {
+      for (let i = 0; i < str.length; i += 1) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    };
+
+    writeAscii(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    view.setUint32(16, 16, true); // PCM subchunk size
+    view.setUint16(20, 1, true); // PCM format
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    writeAscii(36, 'data');
+    view.setUint32(40, dataSize, true);
+
+    const wavBlob = new Blob([header, pcmBytes], { type: 'audio/wav' });
+    return URL.createObjectURL(wavBlob);
+  }
+
+  function stopEcoAudio() {
+    const p = state.eco.player;
+    p.token += 1;
+    if (p.audio) {
+      try {
+        p.audio.onended = null;
+        p.audio.onerror = null;
+        p.audio.pause();
+        p.audio.currentTime = 0;
+      } catch (_) {}
+      p.audio = null;
+    }
+    if (global.speechSynthesis) {
+      global.speechSynthesis.cancel();
+    }
+    p.idx = null;
+    p.mode = null;
+    p.status = 'idle';
+    p.browserSegments = [];
+    p.browserSegIdx = 0;
+    updateEcoBubbleButtonsUI();
+  }
+
+  function stopAllTtsPlayback() {
+    stopEcoAudio();
+  }
+
+  function updateEcoBubbleButtonsUI() {
+    if (!dom['eco-messages']) return;
+    const p = state.eco.player;
+
+    dom['eco-messages'].querySelectorAll('[data-audio-toggle]').forEach((btn) => {
+      const idx = parseInt(btn.getAttribute('data-audio-toggle'), 10);
+      const isCurrent = p.idx === idx;
+      btn.classList.remove('btn-audio-active', 'btn-audio-paused', 'btn-audio-loading');
+      btn.disabled = false;
+
+      if (isCurrent && p.status === 'loading') {
+        btn.textContent = '⏳ Génération...';
+        btn.classList.add('btn-audio-loading');
+        btn.disabled = true;
+      } else if (isCurrent && p.status === 'playing') {
+        btn.textContent = '⏸️ Pause';
+        btn.classList.add('btn-audio-active');
+      } else if (isCurrent && p.status === 'paused') {
+        btn.textContent = '▶️ Reprendre';
+        btn.classList.add('btn-audio-paused');
+      } else {
+        btn.textContent = '▶️ Écouter';
+      }
+    });
+
+    dom['eco-messages'].querySelectorAll('[data-audio-stop]').forEach((btn) => {
+      const idx = parseInt(btn.getAttribute('data-audio-stop'), 10);
+      const isActive = p.idx === idx && p.status !== 'idle';
+      btn.disabled = !isActive;
+    });
+  }
+
+  function playBubbleWithBrowserTts(idx, startSegIdx) {
+    const msg = state.eco.history[idx];
+    if (!msg || !global.speechSynthesis) return;
+
+    const segments = splitBilingualSegments(msg.text).filter((seg) =>
+      /[a-zA-ZÀ-ÿ0-9\u3040-\u30FF\u4E00-\u9FFF]/.test(seg.text)
+    );
+    if (segments.length === 0) return;
+
+    stopEcoAudio();
+    const p = state.eco.player;
+    const myToken = p.token;
+    const initialIdx = typeof startSegIdx === 'number' && startSegIdx >= 0 && startSegIdx < segments.length
+      ? startSegIdx
+      : 0;
+
+    p.idx = idx;
+    p.mode = 'browser';
+    p.status = 'playing';
+    p.browserSegments = segments;
+    p.browserSegIdx = initialIdx;
+    updateEcoBubbleButtonsUI();
+
+    const speakSegmentAt = (segIndex) => {
+      if (state.eco.player.token !== myToken) return;
+      if (segIndex >= segments.length) {
+        p.idx = null;
+        p.mode = null;
+        p.status = 'idle';
+        p.browserSegments = [];
+        p.browserSegIdx = 0;
+        updateEcoBubbleButtonsUI();
+        return;
+      }
+
+      p.browserSegIdx = segIndex;
+      const seg = segments[segIndex];
       const utt = new SpeechSynthesisUtterance(seg.text);
       utt.lang = seg.lang;
-      utt.rate = rate;
-      if (seg.lang === 'ja-JP' && jaVoice) utt.voice = jaVoice;
-      if (seg.lang === 'fr-FR' && frVoice) utt.voice = frVoice;
+      utt.rate = state.settings.speechRate || 1;
+      const voice = seg.lang === 'ja-JP'
+        ? pickBestBrowserVoice('ja', state.settings.browserVoiceJa)
+        : pickBestBrowserVoice('fr', state.settings.browserVoiceFr);
+      if (voice) utt.voice = voice;
+
+      utt.onend = () => {
+        if (state.eco.player.token === myToken) {
+          speakSegmentAt(segIndex + 1);
+        }
+      };
+      utt.onerror = (ev) => {
+        if (state.eco.player.token === myToken && ev.error !== 'interrupted' && ev.error !== 'canceled') {
+          speakSegmentAt(segIndex + 1);
+        }
+      };
+
       global.speechSynthesis.speak(utt);
+    };
+
+    speakSegmentAt(initialIdx);
+    if (p.muted) {
+      global.speechSynthesis.pause();
+      p.status = 'paused';
+      updateEcoBubbleButtonsUI();
+    }
+  }
+
+  async function playBubbleWithGeminiTts(idx, ttsModel) {
+    const msg = state.eco.history[idx];
+    if (!msg) return;
+    const clean = sanitizeForSpeech(msg.text);
+    if (!clean) return;
+
+    if (!state.settings.apiKey) {
+      showToast('Clé API manquante — lecture avec la voix du navigateur.', 'error');
+      playBubbleWithBrowserTts(idx);
+      return;
+    }
+
+    stopEcoAudio();
+    const p = state.eco.player;
+    const myToken = p.token;
+    const voiceName = state.settings.voice || 'Aoede';
+
+    try {
+      const cached = state.eco.audioCache.get(idx);
+      let audioUrl = cached && cached.voice === voiceName && cached.model === ttsModel ? cached.url : null;
+
+      if (!audioUrl) {
+        p.idx = idx;
+        p.mode = 'gemini';
+        p.status = 'loading';
+        updateEcoBubbleButtonsUI();
+
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent?key=${encodeURIComponent(state.settings.apiKey)}`;
+        // IMPORTANT: never send systemInstruction to TTS endpoint; only contents text + AUDIO speechConfig
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: clean }] }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName
+                  }
+                }
+              }
+            }
+          })
+        });
+
+        if (!res.ok) {
+          throw new Error(`TTS HTTP ${res.status}`);
+        }
+
+        const data = await res.json();
+        if (Usage) {
+          Usage.recordRestUsage({
+            category: 'tts',
+            model: ttsModel,
+            usageMetadata: data?.usageMetadata
+          });
+          refreshUsageUI();
+        }
+
+        const part = data?.candidates?.[0]?.content?.parts?.find((pt) => pt?.inlineData?.data);
+        const inline = part && part.inlineData;
+        if (!inline || !inline.data) {
+          throw new Error('Audio TTS manquant.');
+        }
+
+        audioUrl = pcmBase64ToWavBlobUrl(inline.data, inline.mimeType);
+        if (cached && cached.url) {
+          try {
+            URL.revokeObjectURL(cached.url);
+          } catch (_) {}
+        }
+        state.eco.audioCache.set(idx, { url: audioUrl, voice: voiceName, model: ttsModel });
+
+        if (state.eco.player.token !== myToken) {
+          return;
+        }
+      }
+
+      const audio = new Audio(audioUrl);
+      audio.playbackRate = state.settings.speechRate || 1;
+      audio.muted = p.muted;
+
+      audio.onended = () => {
+        if (state.eco.player.token === myToken) {
+          p.audio = null;
+          p.idx = null;
+          p.mode = null;
+          p.status = 'idle';
+          updateEcoBubbleButtonsUI();
+        }
+      };
+
+      audio.onerror = () => {
+        if (state.eco.player.token === myToken) {
+          showToast('Erreur de lecture audio — bascule sur la voix du navigateur.', 'error');
+          playBubbleWithBrowserTts(idx);
+        }
+      };
+
+      p.audio = audio;
+      p.idx = idx;
+      p.mode = 'gemini';
+      p.status = 'playing';
+      updateEcoBubbleButtonsUI();
+
+      try {
+        await audio.play();
+      } catch (playErr) {
+        if (state.eco.player.token !== myToken) return;
+        if (playErr && playErr.name === 'NotAllowedError') {
+          p.status = 'paused';
+          updateEcoBubbleButtonsUI();
+        } else {
+          throw playErr;
+        }
+      }
+    } catch (_) {
+      if (state.eco.player.token !== myToken) return;
+      showToast('Voix Jarvis indisponible — bascule sur la voix du navigateur.', 'error');
+      playBubbleWithBrowserTts(idx);
+    }
+  }
+
+  function playBubbleByIndex(idx) {
+    const engine = state.settings.ecoTtsEngine || 'gemini-3.8-flash-lite-tts';
+    if (engine === 'gemini-3.8-flash-lite-tts' || engine === 'gemini-3.8-flash-tts') {
+      playBubbleWithGeminiTts(idx, engine);
+    } else {
+      playBubbleWithBrowserTts(idx);
+    }
+  }
+
+  function handleBubbleAudioToggle(idx) {
+    const p = state.eco.player;
+    if (p.idx === idx) {
+      if (p.status === 'loading') return;
+
+      if (p.status === 'playing') {
+        if (p.mode === 'gemini' && p.audio) {
+          p.audio.pause();
+          p.status = 'paused';
+          updateEcoBubbleButtonsUI();
+        } else if (p.mode === 'browser' && global.speechSynthesis) {
+          global.speechSynthesis.pause();
+          p.status = 'paused';
+          updateEcoBubbleButtonsUI();
+        }
+        return;
+      }
+
+      if (p.status === 'paused') {
+        if (p.mode === 'gemini' && p.audio) {
+          p.audio.playbackRate = state.settings.speechRate || 1;
+          p.audio.muted = p.muted;
+          p.status = 'playing';
+          updateEcoBubbleButtonsUI();
+          p.audio.play().catch(() => {});
+        } else if (p.mode === 'browser' && global.speechSynthesis) {
+          if (p.muted) {
+            p.muted = false;
+            updateEcoToolbarUI();
+          }
+          p.status = 'playing';
+          updateEcoBubbleButtonsUI();
+          if (global.speechSynthesis.paused) {
+            global.speechSynthesis.resume();
+          } else if (!global.speechSynthesis.speaking) {
+            playBubbleWithBrowserTts(idx, p.browserSegIdx);
+          }
+        }
+        return;
+      }
+    }
+
+    playBubbleByIndex(idx);
+  }
+
+  function handleBubbleAudioStop(idx) {
+    if (state.eco.player.idx === idx) {
+      stopEcoAudio();
     }
   }
 
   function speakFrenchWord(text) {
     if (!global.speechSynthesis) return;
-    global.speechSynthesis.cancel();
-    const voices = global.speechSynthesis.getVoices ? global.speechSynthesis.getVoices() : [];
-    const frVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('fr')) || null;
+    stopEcoAudio();
+    const frVoice = pickBestBrowserVoice('fr', state.settings.browserVoiceFr);
     const utt = new SpeechSynthesisUtterance(sanitizeForSpeech(text));
     utt.lang = 'fr-FR';
     utt.rate = 0.85;
@@ -528,11 +965,11 @@
       const actionsHtml = isModel
         ? `
           <div class="bubble-actions">
-            <button type="button" class="btn btn-small btn-secondary" data-speak-idx="${idx}" data-rate="${state.settings.speechRate || 0.9}">
-              🔊 Écouter
+            <button type="button" class="btn btn-small btn-secondary" data-audio-toggle="${idx}">
+              ▶️ Écouter
             </button>
-            <button type="button" class="btn btn-small btn-secondary" data-speak-idx="${idx}" data-rate="0.72">
-              🐢 Lentement
+            <button type="button" class="btn btn-small btn-secondary" data-audio-stop="${idx}" disabled>
+              ⏹️ Stop
             </button>
           </div>`
         : '';
@@ -546,6 +983,7 @@
     }).join('');
 
     container.innerHTML = html;
+    updateEcoBubbleButtonsUI();
     container.scrollTop = container.scrollHeight;
   }
 
@@ -609,17 +1047,26 @@
       }
 
       const data = await res.json();
+      if (Usage) {
+        Usage.recordRestUsage({
+          category: 'eco',
+          model,
+          usageMetadata: data?.usageMetadata
+        });
+        refreshUsageUI();
+      }
       const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
       if (!reply) {
         throw new Error('Réponse vide reçue du modèle.');
       }
 
       state.eco.history.push({ role: 'model', text: reply });
+      const newIdx = state.eco.history.length - 1;
       pushTranscriptTurn('model', reply, 'eco');
       renderEcoMessages();
 
       if (state.settings.autoSpeakEco) {
-        speakBilingual(reply, state.settings.speechRate || 0.9);
+        playBubbleByIndex(newIdx);
       }
     } catch (err) {
       typingEl.remove();
@@ -634,13 +1081,23 @@
     dom['btn-eco-lang-fr'].classList.toggle('active', state.eco.lang === 'fr-FR');
     dom['btn-eco-lang-ja'].classList.toggle('active', state.eco.lang === 'ja-JP');
 
+    if (dom['eco-tts-select']) {
+      dom['eco-tts-select'].value = state.settings.ecoTtsEngine || 'gemini-3.8-flash-lite-tts';
+    }
+
     const autoOn = Boolean(state.settings.autoSpeakEco);
     dom['btn-eco-autospeak'].setAttribute('aria-pressed', String(autoOn));
     dom['eco-autospeak-label'].textContent = autoOn
-      ? 'Lecture auto : ON / 自動読み上げ'
-      : 'Lecture auto : OFF / 手動';
+      ? 'Lecture auto : ON'
+      : 'Lecture auto : OFF';
 
-    const rate = state.settings.speechRate || 0.9;
+    const muted = Boolean(state.eco.player.muted);
+    dom['btn-eco-mute'].classList.toggle('is-muted', muted);
+    dom['btn-eco-mute'].setAttribute('aria-pressed', String(muted));
+    dom['eco-mute-icon'].textContent = muted ? '🔇' : '🔊';
+    dom['eco-mute-label'].textContent = muted ? 'Muet' : 'Son actif';
+
+    const rate = state.settings.speechRate || 1;
     dom['eco-speed-label'].textContent = `Vitesse : ${rate}x`;
   }
 
@@ -667,9 +1124,7 @@
       return;
     }
 
-    if (global.speechSynthesis) {
-      global.speechSynthesis.cancel();
-    }
+    stopAllTtsPlayback();
 
     const recognition = new SpeechRec();
     recognition.lang = state.eco.lang;
@@ -725,9 +1180,7 @@
     if (state.eco.listening) {
       stopEcoRecognition();
     }
-    if (global.speechSynthesis) {
-      global.speechSynthesis.cancel();
-    }
+    stopAllTtsPlayback();
     pauseSessionTimer();
 
     if (state.session.transcript.length === 0) {
@@ -783,6 +1236,7 @@
       resetSessionState();
       renderEcoWelcomeBack();
       renderDashboard();
+      refreshUsageUI();
       renderSavedSummaryModal(session);
       showToast('Séance sauvegardée dans votre mémoire à long terme !', 'success');
     } catch (err) {
@@ -923,7 +1377,171 @@
 
     renderVocabularyList();
     renderFocusList();
+    refreshUsageUI();
     renderSessionsList();
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Usage & Cost Tracking UI                                                   */
+  /* -------------------------------------------------------------------------- */
+
+  function renderUsageBreakdownHtml(summary) {
+    if (!Usage || !summary) return '';
+
+    const isFree = summary.billingMode === 'free';
+    const modeLabel = isFree
+      ? 'Mode Gratuit (Free Tier — 0 €) / 無料枠'
+      : 'Mode Payant / Crédits Google AI Pro / 有料・クレジット';
+
+    let topTilesHtml = '';
+    let creditBarHtml = '';
+
+    if (isFree) {
+      topTilesHtml = `
+        <div class="usage-summary-grid">
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Coût estimé / 推定費用</span>
+            <strong class="usage-stat-val" style="color:var(--emerald);">0,00 €</strong>
+            <span class="usage-stat-sub">Free Tier actif</span>
+          </div>
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Requêtes aujourd'hui / 本日の回数</span>
+            <strong class="usage-stat-val" style="color:var(--cyan);">${summary.todayRequests} req/j</strong>
+            <span class="usage-stat-sub">Remise à zéro quotidienne</span>
+          </div>
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Requêtes ce mois (${escapeHtml(summary.monthKey)})</span>
+            <strong class="usage-stat-val">${summary.monthRequests} req</strong>
+            <span class="usage-stat-sub">Total brut : ${Usage.formatEur(summary.grossEur, true)}</span>
+          </div>
+        </div>`;
+    } else {
+      const pct = Math.min(100, Math.round(summary.creditUsedPercent));
+      const overCredit = summary.netPayableUsd > 0;
+      topTilesHtml = `
+        <div class="usage-summary-grid">
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Coût brut estimé / 総推定額</span>
+            <strong class="usage-stat-val">${Usage.formatEur(summary.grossEur, true)}</strong>
+            <span class="usage-stat-sub">${Usage.formatUsd(summary.grossUsd, true)} (1 $ = ${summary.usdToEur} €)</span>
+          </div>
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Crédit Google AI Pro restant / 残クレジット</span>
+            <strong class="usage-stat-val" style="color:var(--emerald);">${Usage.formatUsd(summary.remainingCreditUsd, false)} ≈ ${Usage.formatEur(summary.remainingCreditEur, false)}</strong>
+            <span class="usage-stat-sub">sur ${Usage.formatUsd(summary.creditUsd, false)} ≈ ${Usage.formatEur(summary.creditEur, false)} / mois</span>
+          </div>
+          <div class="usage-stat-box">
+            <span class="usage-stat-label">Coût réel estimé à payer / 実質請求見込</span>
+            <strong class="usage-stat-val" style="color:${overCredit ? 'var(--amber)' : 'var(--cyan)'};">${Usage.formatEur(summary.netPayableEur, true)}</strong>
+            <span class="usage-stat-sub">${overCredit ? Usage.formatUsd(summary.netPayableUsd, true) + ' au-delà du crédit' : '0,00 € sous le crédit mensuel'}</span>
+          </div>
+        </div>`;
+
+      creditBarHtml = `
+        <div class="credit-progress-wrap">
+          <div class="credit-progress-head">
+            <span>Utilisation du crédit mensuel / クレジット消化率</span>
+            <span>${pct}% (${Usage.formatUsd(summary.grossUsd, false)} / ${Usage.formatUsd(summary.creditUsd, false)})</span>
+          </div>
+          <div class="credit-bar">
+            <div class="credit-bar-fill ${overCredit ? 'over' : ''}" style="width:${pct}%"></div>
+          </div>
+        </div>`;
+    }
+
+    const rows = [
+      { key: 'live', label: '🎙️ Jarvis Live', model: state.settings.liveModel || 'gemini-4-live' },
+      { key: 'eco', label: '💬 Mode Économique', model: state.settings.textModel || 'gemini-4-hydrogen' },
+      { key: 'tts', label: '🔊 Voix TTS', model: state.settings.ecoTtsEngine === 'browser' ? 'gemini-3.8-flash-lite-tts' : state.settings.ecoTtsEngine },
+      { key: 'memory', label: '🧠 Mémoire', model: state.settings.textModel || 'gemini-4-hydrogen' }
+    ];
+
+    const rowsHtml = rows.map((r) => {
+      const m = summary.modes[r.key] || { requests: 0, textIn: 0, textOut: 0, audioIn: 0, audioOut: 0, costUsd: 0 };
+      const costEur = m.costUsd * summary.usdToEur;
+      const inTokens = r.key === 'live'
+        ? `${Usage.formatTokens(m.audioIn)} audio / ${Usage.formatTokens(m.textIn)} txt`
+        : Usage.formatTokens(m.textIn + m.audioIn);
+      const outTokens = (r.key === 'live' || r.key === 'tts')
+        ? `${Usage.formatTokens(m.audioOut)} audio / ${Usage.formatTokens(m.textOut)} txt`
+        : Usage.formatTokens(m.textOut + m.audioOut);
+      const estTag = r.key === 'live' && summary.estimatedLiveTurns > 0
+        ? ` <span class="ja-muted">(dont ${summary.estimatedLiveTurns} tour(s) ~25 tok/s)</span>`
+        : '';
+
+      return `
+        <tr>
+          <td><strong>${r.label}</strong>${estTag}</td>
+          <td class="num">${m.requests}</td>
+          <td class="num">${inTokens}</td>
+          <td class="num">${outTokens}</td>
+          <td class="num"><strong>${Usage.formatEur(costEur, true)}</strong> <span class="ja-muted">(${Usage.formatUsd(m.costUsd, true)})</span></td>
+        </tr>`;
+    }).join('');
+
+    return `
+      <div class="usage-meta-bar">
+        <span>Mois : <strong>${escapeHtml(summary.monthKey)}</strong> · Aujourd'hui : <strong>${summary.todayRequests} req</strong></span>
+        <span class="badge">${escapeHtml(modeLabel)}</span>
+      </div>
+      ${topTilesHtml}
+      ${creditBarHtml}
+      <div class="usage-table-wrap">
+        <table class="usage-table">
+          <thead>
+            <tr>
+              <th>Mode / 機能</th>
+              <th class="num">Req</th>
+              <th class="num">Tokens entrée</th>
+              <th class="num">Tokens sortie</th>
+              <th class="num">Coût brut</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+      <p class="usage-note">
+        ℹ️ Estimation locale basée sur les tokens renvoyés par Gemini (<code>usageMetadata</code>) sur cet appareil. Elle est purement indicative et ne remplace pas la facturation officielle Google Cloud.<br>
+        <span class="ja-muted">この端末でGeminiから返されたトークン数に基づくローカル推定値です（公式請求額とは異なる場合があります）。</span>
+      </p>`;
+  }
+
+  function refreshUsageUI() {
+    if (!Usage) return;
+    const summary = Usage.getCurrentSummary(state.settings);
+    const badge = dom['btn-usage-badge'];
+    const badgeText = dom['header-usage-text'];
+
+    if (summary.billingMode === 'free') {
+      badgeText.textContent = `🆓 ${summary.todayRequests} req/j`;
+      badge.classList.add('is-free');
+      badge.classList.remove('is-over-credit');
+      badge.title = `Mode Gratuit (0,00 €) · ${summary.todayRequests} requête(s) aujourd'hui · Cliquez pour le détail`;
+    } else {
+      badgeText.textContent = `💶 ${Usage.formatEur(summary.netPayableEur, false)}`;
+      badge.classList.remove('is-free');
+      badge.classList.toggle('is-over-credit', summary.netPayableUsd > 0);
+      badge.title = `Brut ce mois : ${Usage.formatEur(summary.grossEur, true)} · Crédit restant : ${Usage.formatUsd(summary.remainingCreditUsd, false)} · Cliquez pour le détail`;
+    }
+
+    const html = renderUsageBreakdownHtml(summary);
+    if (dom['progress-usage-body']) {
+      dom['progress-usage-body'].innerHTML = html;
+    }
+    if (dom['modal-usage'] && !dom['modal-usage'].classList.contains('hidden')) {
+      dom['usage-modal-body'].innerHTML = html;
+    }
+  }
+
+  function openUsageModal() {
+    if (Usage && dom['usage-modal-body']) {
+      dom['usage-modal-body'].innerHTML = renderUsageBreakdownHtml(Usage.getCurrentSummary(state.settings));
+    }
+    dom['modal-usage'].classList.remove('hidden');
+  }
+
+  function closeUsageModal() {
+    dom['modal-usage'].classList.add('hidden');
   }
 
   function renderVocabularyList() {
@@ -1037,15 +1655,28 @@
       .join('');
   }
 
+  function toggleBillingPaidFields() {
+    const isPaid = dom['setting-billing-mode'].value !== 'free';
+    dom['billing-paid-fields'].classList.toggle('hidden', !isPaid);
+  }
+
   function openSettingsModal() {
     const s = state.settings;
+    populateBrowserVoicesDropdowns();
     dom['setting-api-key'].value = s.apiKey || '';
     dom['setting-api-key'].type = 'password';
     dom['setting-student-name'].value = s.studentName || '';
     dom['setting-level'].value = s.level || 'debutant';
     dom['setting-voice'].value = s.voice || 'Aoede';
+    dom['setting-eco-tts-engine'].value = s.ecoTtsEngine || 'gemini-3.8-flash-lite-tts';
+    dom['setting-browser-voice-fr'].value = s.browserVoiceFr || '';
+    dom['setting-browser-voice-ja'].value = s.browserVoiceJa || '';
     dom['setting-live-model'].value = s.liveModel || 'gemini-4-live';
     dom['setting-text-model'].value = s.textModel || 'gemini-4-hydrogen';
+    dom['setting-billing-mode'].value = s.billingMode === 'free' ? 'free' : 'paid';
+    dom['setting-credit-usd'].value = typeof s.monthlyCreditUsd === 'number' ? s.monthlyCreditUsd.toFixed(2) : '10.00';
+    dom['setting-usd-eur'].value = typeof s.usdToEur === 'number' ? s.usdToEur.toFixed(2) : '0.92';
+    toggleBillingPaidFields();
     dom['modal-settings'].classList.remove('hidden');
   }
 
@@ -1055,18 +1686,39 @@
 
   function handleSettingsSubmit(event) {
     event.preventDefault();
+    const prevEngine = state.settings.ecoTtsEngine;
+    const parsedCredit = parseFloat(dom['setting-credit-usd'].value);
+    const parsedRate = parseFloat(dom['setting-usd-eur'].value);
     state.settings = Memory.saveSettings({
       apiKey: dom['setting-api-key'].value.trim(),
       studentName: dom['setting-student-name'].value.trim(),
       level: dom['setting-level'].value,
       voice: dom['setting-voice'].value,
+      ecoTtsEngine: dom['setting-eco-tts-engine'].value,
+      browserVoiceFr: dom['setting-browser-voice-fr'].value,
+      browserVoiceJa: dom['setting-browser-voice-ja'].value,
       liveModel: dom['setting-live-model'].value.trim() || 'gemini-4-live',
-      textModel: dom['setting-text-model'].value.trim() || 'gemini-4-hydrogen'
+      textModel: dom['setting-text-model'].value.trim() || 'gemini-4-hydrogen',
+      billingMode: dom['setting-billing-mode'].value === 'free' ? 'free' : 'paid',
+      monthlyCreditUsd: Number.isFinite(parsedCredit) && parsedCredit >= 0 ? parsedCredit : 10.00,
+      usdToEur: Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 0.92
     });
+    if (prevEngine !== state.settings.ecoTtsEngine) {
+      stopEcoAudio();
+    }
     closeSettingsModal();
     refreshHeaderAndBanner();
+    updateEcoToolbarUI();
+    refreshUsageUI();
     renderDashboard();
     showToast('Paramètres enregistrés dans votre navigateur. / 設定を保存しました。', 'success');
+  }
+
+  function handleResetMonthlyUsage() {
+    if (!Usage) return;
+    Usage.resetCurrentMonth();
+    refreshUsageUI();
+    showToast('Compteur du mois réinitialisé à 0. / 今月のカウンターをリセットしました。', 'success');
   }
 
   function handleExportJson() {
@@ -1095,6 +1747,8 @@
         state.progress = result.progress;
         openSettingsModal(); // Refresh modal fields with imported profile
         refreshHeaderAndBanner();
+        updateEcoToolbarUI();
+        refreshUsageUI();
         renderDashboard();
         showToast('Progression importée avec succès ! / インポート完了しました。', 'success');
       } catch (err) {
@@ -1125,9 +1779,11 @@
     dom['tab-eco'].addEventListener('click', () => switchTab('eco'));
     dom['tab-progress'].addEventListener('click', () => switchTab('progress'));
 
-    // Header & Banner Settings buttons
+    // Header & Banner Settings & Usage buttons
+    dom['btn-usage-badge'].addEventListener('click', openUsageModal);
     dom['btn-open-settings'].addEventListener('click', openSettingsModal);
     dom['btn-banner-settings'].addEventListener('click', openSettingsModal);
+    dom['btn-progress-open-billing'].addEventListener('click', openSettingsModal);
 
     // Live Mode
     dom['btn-live-toggle'].addEventListener('click', toggleLiveSession);
@@ -1144,14 +1800,51 @@
       state.eco.lang = 'ja-JP';
       updateEcoToolbarUI();
     });
+    dom['eco-tts-select'].addEventListener('change', () => {
+      state.settings = Memory.saveSettings({ ecoTtsEngine: dom['eco-tts-select'].value });
+      stopEcoAudio();
+      updateEcoToolbarUI();
+    });
     dom['btn-eco-autospeak'].addEventListener('click', () => {
-      state.settings = Memory.saveSettings({ autoSpeakEco: !state.settings.autoSpeakEco });
+      const nextAuto = !state.settings.autoSpeakEco;
+      state.settings = Memory.saveSettings({ autoSpeakEco: nextAuto });
+      if (!nextAuto) {
+        stopEcoAudio();
+      }
+      updateEcoToolbarUI();
+    });
+    dom['btn-eco-mute'].addEventListener('click', () => {
+      const p = state.eco.player;
+      p.muted = !p.muted;
+      if (p.mode === 'gemini' && p.audio) {
+        p.audio.muted = p.muted;
+      } else if (p.mode === 'browser' && global.speechSynthesis) {
+        if (p.muted && p.status === 'playing') {
+          global.speechSynthesis.pause();
+          p.status = 'paused';
+          updateEcoBubbleButtonsUI();
+        } else if (!p.muted && p.status === 'paused') {
+          global.speechSynthesis.resume();
+          p.status = 'playing';
+          updateEcoBubbleButtonsUI();
+        }
+      }
       updateEcoToolbarUI();
     });
     dom['btn-eco-speed'].addEventListener('click', () => {
-      const nextRate = state.settings.speechRate >= 0.95 ? 0.75 : 1.0;
+      const speeds = [1, 0.85, 0.7];
+      const current = state.settings.speechRate || 1;
+      const idx = speeds.indexOf(current);
+      const nextRate = speeds[(idx + 1) % speeds.length];
       state.settings = Memory.saveSettings({ speechRate: nextRate });
       updateEcoToolbarUI();
+
+      const p = state.eco.player;
+      if (p.mode === 'gemini' && p.audio) {
+        p.audio.playbackRate = nextRate;
+      } else if (p.mode === 'browser' && p.status === 'playing' && p.idx !== null) {
+        playBubbleWithBrowserTts(p.idx, p.browserSegIdx);
+      }
     });
     dom['btn-eco-mic'].addEventListener('click', toggleEcoRecognition);
     dom['btn-eco-finish'].addEventListener('click', () => handleFinishAndSaveSession('eco'));
@@ -1167,14 +1860,19 @@
       }
     });
 
-    // Delegate Eco TTS replay buttons
+    // Delegate Eco TTS bubble toggle & stop buttons
     dom['eco-messages'].addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-speak-idx]');
-      if (!btn) return;
-      const idx = parseInt(btn.getAttribute('data-speak-idx'), 10);
-      const rate = parseFloat(btn.getAttribute('data-rate'));
-      const msg = state.eco.history[idx];
-      if (msg) speakBilingual(msg.text, rate);
+      const toggleBtn = e.target.closest('[data-audio-toggle]');
+      if (toggleBtn) {
+        const idx = parseInt(toggleBtn.getAttribute('data-audio-toggle'), 10);
+        handleBubbleAudioToggle(idx);
+        return;
+      }
+      const stopBtn = e.target.closest('[data-audio-stop]');
+      if (stopBtn) {
+        const idx = parseInt(stopBtn.getAttribute('data-audio-stop'), 10);
+        handleBubbleAudioStop(idx);
+      }
     });
 
     bindStarterChips();
@@ -1227,16 +1925,26 @@
       const inp = dom['setting-api-key'];
       inp.type = inp.type === 'password' ? 'text' : 'password';
     });
+    dom['setting-billing-mode'].addEventListener('change', toggleBillingPaidFields);
+    dom['btn-reset-monthly-usage'].addEventListener('click', handleResetMonthlyUsage);
     dom['settings-form'].addEventListener('submit', handleSettingsSubmit);
     dom['btn-export-json'].addEventListener('click', handleExportJson);
     dom['btn-import-json'].addEventListener('click', () => dom['input-import-file'].click());
     dom['input-import-file'].addEventListener('change', handleImportFile);
 
+    // Usage modal
+    dom['btn-close-usage'].addEventListener('click', closeUsageModal);
+    dom['btn-usage-close-ok'].addEventListener('click', closeUsageModal);
+    dom['btn-usage-open-settings'].addEventListener('click', () => {
+      closeUsageModal();
+      openSettingsModal();
+    });
+
     // Summary modal close
     dom['btn-close-summary'].addEventListener('click', closeSummaryModal);
 
     // Close modals on backdrop click
-    [dom['modal-settings'], dom['modal-summary']].forEach((backdrop) => {
+    [dom['modal-settings'], dom['modal-summary'], dom['modal-usage']].forEach((backdrop) => {
       backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) {
           backdrop.classList.add('hidden');
@@ -1256,6 +1964,7 @@
     cacheDom();
     populateVoicesDropdown();
     refreshHeaderAndBanner();
+    refreshUsageUI();
     updateLiveUI('idle');
     updateEcoToolbarUI();
     updateTimersUI();
@@ -1265,6 +1974,10 @@
 
     if (global.speechSynthesis && typeof global.speechSynthesis.getVoices === 'function') {
       global.speechSynthesis.getVoices();
+      populateBrowserVoicesDropdowns();
+      if ('onvoiceschanged' in global.speechSynthesis) {
+        global.speechSynthesis.onvoiceschanged = populateBrowserVoicesDropdowns;
+      }
     }
   }
 

@@ -64,6 +64,13 @@
       this.aiLevel = 0;
       this._msgChain = Promise.resolve();
       this._disconnecting = false;
+
+      // Per-turn audio duration tracking for fallback estimation if usageMetadata is omitted
+      this._turnInputAudioSec = 0;
+      this._turnOutputAudioSec = 0;
+      this._turnHadUsage = false;
+      this._fallbackTimer = null;
+      this._pendingFallback = null;
     }
 
     _emitState(nextState) {
@@ -171,6 +178,7 @@
               this._emitLevel('mic', this.micLevel);
             }
             if (this.setupReady && this.ws && this.ws.readyState === WebSocket.OPEN && !this.muted) {
+              this._turnInputAudioSec += (msg.buffer.byteLength / 2) / 16000;
               const base64 = arrayBufferToBase64(msg.buffer);
               this._sendJson({
                 realtimeInput: {
@@ -302,6 +310,17 @@
         return;
       }
 
+      const usage = msg.usageMetadata || (msg.serverContent && msg.serverContent.usageMetadata);
+      if (usage) {
+        this._cancelPendingFallback();
+        this._turnHadUsage = true;
+        this._turnInputAudioSec = 0;
+        this._turnOutputAudioSec = 0;
+        if (typeof this.callbacks.onUsageMetadata === 'function') {
+          this.callbacks.onUsageMetadata(usage);
+        }
+      }
+
       const sc = msg.serverContent;
       if (!sc) return;
 
@@ -310,6 +329,7 @@
         if (this.connected) {
           this._emitState('listening');
         }
+        this._scheduleFallbackIfNeeded();
         if (typeof this.callbacks.onInterrupted === 'function') {
           this.callbacks.onInterrupted();
         }
@@ -343,9 +363,51 @@
       }
 
       if (sc.turnComplete) {
+        this._scheduleFallbackIfNeeded();
         if (typeof this.callbacks.onTurnComplete === 'function') {
           this.callbacks.onTurnComplete();
         }
+      }
+    }
+
+    _cancelPendingFallback() {
+      if (this._fallbackTimer) {
+        global.clearTimeout(this._fallbackTimer);
+        this._fallbackTimer = null;
+      }
+      this._pendingFallback = null;
+    }
+
+    _scheduleFallbackIfNeeded() {
+      const inSec = this._turnInputAudioSec;
+      const outSec = this._turnOutputAudioSec;
+      const hadUsage = this._turnHadUsage;
+      this._turnInputAudioSec = 0;
+      this._turnOutputAudioSec = 0;
+      this._turnHadUsage = false;
+
+      if (hadUsage || (inSec <= 0 && outSec <= 0)) {
+        return;
+      }
+
+      this._flushPendingFallback();
+      this._pendingFallback = { inputAudioSeconds: inSec, outputAudioSeconds: outSec };
+      this._fallbackTimer = global.setTimeout(() => {
+        this._flushPendingFallback();
+      }, 600);
+    }
+
+    _flushPendingFallback() {
+      if (this._fallbackTimer) {
+        global.clearTimeout(this._fallbackTimer);
+        this._fallbackTimer = null;
+      }
+      if (this._pendingFallback && typeof this.callbacks.onUsageFallback === 'function') {
+        const payload = this._pendingFallback;
+        this._pendingFallback = null;
+        this.callbacks.onUsageFallback(payload);
+      } else {
+        this._pendingFallback = null;
       }
     }
 
@@ -375,6 +437,7 @@
 
       const startAt = this.nextPlayTime;
       this.nextPlayTime = startAt + audioBuffer.duration;
+      this._turnOutputAudioSec += audioBuffer.duration;
 
       this.activeSources.add(source);
       if (this.state !== 'speaking' && this.connected) {
@@ -461,6 +524,19 @@
       this._disconnecting = true;
       this.connected = false;
       this.setupReady = false;
+
+      this._flushPendingFallback();
+      if (!this._turnHadUsage && (this._turnInputAudioSec > 0 || this._turnOutputAudioSec > 0)) {
+        if (typeof this.callbacks.onUsageFallback === 'function') {
+          this.callbacks.onUsageFallback({
+            inputAudioSeconds: this._turnInputAudioSec,
+            outputAudioSeconds: this._turnOutputAudioSec
+          });
+        }
+      }
+      this._turnInputAudioSec = 0;
+      this._turnOutputAudioSec = 0;
+      this._turnHadUsage = false;
 
       if (this.rafId) {
         global.cancelAnimationFrame(this.rafId);
