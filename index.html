@@ -27,6 +27,18 @@
         <button type="button" class="usage-pill" id="btn-usage-badge" title="Consommation & coût estimé / 利用状況・推定コスト">
           <span id="header-usage-text">💶 0,00 €</span>
         </button>
+        <button type="button" class="btn btn-small btn-secondary" id="btn-auth-login">
+          <span aria-hidden="true">🔑</span>
+          <span>Connexion / ログイン</span>
+        </button>
+        <div class="auth-user-box hidden" id="auth-user-box">
+          <span class="sync-badge" id="sync-status-badge" title="État de synchronisation cloud / クラウド同期状態">☁️ Synchronisé</span>
+          <img id="auth-user-avatar" class="auth-avatar hidden" alt="" referrerpolicy="no-referrer">
+          <span class="auth-name" id="auth-user-name"></span>
+          <button type="button" class="btn btn-small btn-secondary" id="btn-auth-logout" title="Déconnexion / ログアウト">
+            Déconnexion / ログアウト
+          </button>
+        </div>
         <button type="button" class="btn btn-icon" id="btn-open-settings" aria-label="Paramètres / 設定">
           <span aria-hidden="true">⚙️</span>
           <span class="btn-bilingual">
@@ -352,9 +364,16 @@
             <button type="button" class="btn btn-small btn-secondary" id="btn-toggle-key-vis">👁️</button>
           </div>
           <small class="form-help">
-            Stockée uniquement dans le <code>localStorage</code> de votre navigateur. Jamais envoyée ailleurs que vers Google Gemini.<br>
-            <span class="ja-muted">ブラウザのlocalStorageにのみ保存され、外部サーバーには送信されません。</span>
+            Stockée uniquement dans le <code>localStorage</code> de votre navigateur (et sur votre compte privé si la case ci-dessous est cochée).<br>
+            <span class="ja-muted">ブラウザのlocalStorageに保存されます（下のチェックがONの場合はご自身のプライベートクラウドにも同期されます）。</span>
           </small>
+          <label class="checkbox-row" for="setting-sync-api-key">
+            <input type="checkbox" id="setting-sync-api-key" checked>
+            <span>
+              Synchroniser aussi ma clé API Gemini sur mon compte privé (pratique pour ne pas la retaper sur téléphone)<br>
+              <span class="ja-muted">プライベートアカウントにGemini APIキーも同期する（スマホでの再入力が不要になります）</span>
+            </span>
+          </label>
         </div>
 
         <div class="form-row">
@@ -530,5 +549,6 @@
   <script src="./memory.js"></script>
   <script src="./live-client.js"></script>
   <script src="./app.js"></script>
+  <script type="module" src="./firebase-sync.js"></script>
 </body>
 </html>

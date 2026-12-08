@@ -54,7 +54,9 @@
 
   function cacheDom() {
     const ids = [
-      'header-student-label', 'btn-usage-badge', 'header-usage-text', 'btn-open-settings',
+      'header-student-label', 'btn-usage-badge', 'header-usage-text',
+      'btn-auth-login', 'auth-user-box', 'sync-status-badge', 'auth-user-avatar', 'auth-user-name', 'btn-auth-logout',
+      'btn-open-settings',
       'env-banner', 'env-banner-text', 'btn-banner-settings',
       'tab-live', 'tab-eco', 'tab-progress',
       'panel-live', 'panel-eco', 'panel-progress',
@@ -75,7 +77,7 @@
       'progress-usage-card', 'btn-progress-open-billing', 'progress-usage-body',
       'sessions-list',
       'modal-settings', 'btn-close-settings', 'btn-cancel-settings', 'settings-form',
-      'setting-api-key', 'btn-toggle-key-vis', 'setting-student-name', 'setting-level',
+      'setting-api-key', 'setting-sync-api-key', 'btn-toggle-key-vis', 'setting-student-name', 'setting-level',
       'setting-voice', 'setting-eco-tts-engine', 'setting-browser-voice-fr', 'setting-browser-voice-ja',
       'setting-live-model', 'setting-text-model',
       'setting-billing-mode', 'billing-paid-fields', 'setting-credit-usd', 'setting-usd-eur',
@@ -425,6 +427,7 @@
             usageMetadata: usage
           });
           refreshUsageUI();
+          pushUsageToCloud(false);
         }
       },
       onUsageFallback: ({ inputAudioSeconds, outputAudioSeconds }) => {
@@ -435,6 +438,7 @@
             outputAudioSeconds
           });
           refreshUsageUI();
+          pushUsageToCloud(false);
         }
       },
       onError: (msg) => {
@@ -815,6 +819,7 @@
             usageMetadata: data?.usageMetadata
           });
           refreshUsageUI();
+          pushUsageToCloud(false);
         }
 
         const part = data?.candidates?.[0]?.content?.parts?.find((pt) => pt?.inlineData?.data);
@@ -1054,6 +1059,7 @@
           usageMetadata: data?.usageMetadata
         });
         refreshUsageUI();
+        pushUsageToCloud(false);
       }
       const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
       if (!reply) {
@@ -1237,6 +1243,8 @@
       renderEcoWelcomeBack();
       renderDashboard();
       refreshUsageUI();
+      pushMemoryToCloud();
+      pushUsageToCloud(true);
       renderSavedSummaryModal(session);
       showToast('Séance sauvegardée dans votre mémoire à long terme !', 'success');
     } catch (err) {
@@ -1646,6 +1654,108 @@
   }
 
   /* -------------------------------------------------------------------------- */
+  /* Firebase Auth & Cloud Sync Helpers                                         */
+  /* -------------------------------------------------------------------------- */
+
+  let cloudSyncBound = false;
+
+  function pushProfileToCloud() {
+    try {
+      if (global.JarvisSync && global.JarvisSync.isSignedIn()) {
+        global.JarvisSync.syncProfile(state.settings);
+      }
+    } catch (_) {}
+  }
+
+  function pushMemoryToCloud() {
+    try {
+      if (global.JarvisSync && global.JarvisSync.isSignedIn()) {
+        global.JarvisSync.syncMemory(state.progress);
+      }
+    } catch (_) {}
+  }
+
+  function pushUsageToCloud(immediate) {
+    try {
+      if (global.JarvisSync && global.JarvisSync.isSignedIn() && Usage) {
+        global.JarvisSync.syncUsage(Usage.exportUsageData(), { immediate: Boolean(immediate) });
+      }
+    } catch (_) {}
+  }
+
+  function pushAllToCloud() {
+    try {
+      if (global.JarvisSync && global.JarvisSync.isSignedIn()) {
+        global.JarvisSync.syncAll({
+          settings: state.settings,
+          progress: state.progress,
+          usage: Usage ? Usage.exportUsageData() : null
+        });
+      }
+    } catch (_) {}
+  }
+
+  function updateAuthHeaderUI(user) {
+    if (!dom['btn-auth-login'] || !dom['auth-user-box']) return;
+    if (user) {
+      dom['btn-auth-login'].classList.add('hidden');
+      dom['auth-user-box'].classList.remove('hidden');
+
+      const display = (user.displayName || '').trim();
+      const firstName = display ? display.split(/\s+/)[0] : (user.email ? user.email.split('@')[0] : 'Compte');
+      dom['auth-user-name'].textContent = firstName;
+
+      if (user.photoURL) {
+        dom['auth-user-avatar'].src = user.photoURL;
+        dom['auth-user-avatar'].classList.remove('hidden');
+      } else {
+        dom['auth-user-avatar'].classList.add('hidden');
+      }
+    } else {
+      dom['btn-auth-login'].classList.remove('hidden');
+      dom['auth-user-box'].classList.add('hidden');
+    }
+  }
+
+  function updateSyncStatusUI(status) {
+    const badge = dom['sync-status-badge'];
+    if (!badge) return;
+    badge.classList.remove('is-syncing', 'is-error');
+    if (status === 'syncing') {
+      badge.textContent = '⏳ Sync...';
+      badge.classList.add('is-syncing');
+    } else if (status === 'error') {
+      badge.textContent = '⚠️ Sync locale';
+      badge.classList.add('is-error');
+    } else {
+      badge.textContent = '☁️ Synchronisé';
+    }
+  }
+
+  function attachCloudSync() {
+    if (cloudSyncBound || !global.JarvisSync) return;
+    cloudSyncBound = true;
+
+    global.JarvisSync.initCallbacks({
+      onAuthChange: (user) => {
+        updateAuthHeaderUI(user);
+      },
+      onSyncStatusChange: (status) => {
+        updateSyncStatusUI(status);
+      },
+      onCloudLoaded: ({ settings, progress }) => {
+        state.settings = settings || Memory.loadSettings();
+        state.progress = progress || Memory.loadProgress();
+        refreshHeaderAndBanner();
+        updateEcoToolbarUI();
+        refreshUsageUI();
+        renderDashboard();
+        showToast('☁️ Données synchronisées depuis le cloud / クラウドから同期しました', 'success');
+      }
+    });
+  }
+
+  /* -------------------------------------------------------------------------- */
   /* Settings Modal & Export / Import                                           */
   /* -------------------------------------------------------------------------- */
 
@@ -1665,6 +1775,9 @@
     populateBrowserVoicesDropdowns();
     dom['setting-api-key'].value = s.apiKey || '';
     dom['setting-api-key'].type = 'password';
+    if (dom['setting-sync-api-key']) {
+      dom['setting-sync-api-key'].checked = s.syncApiKey !== false;
+    }
     dom['setting-student-name'].value = s.studentName || '';
     dom['setting-level'].value = s.level || 'debutant';
     dom['setting-voice'].value = s.voice || 'Aoede';
@@ -1701,7 +1814,8 @@
       textModel: dom['setting-text-model'].value.trim() || 'gemini-4-hydrogen',
       billingMode: dom['setting-billing-mode'].value === 'free' ? 'free' : 'paid',
       monthlyCreditUsd: Number.isFinite(parsedCredit) && parsedCredit >= 0 ? parsedCredit : 10.00,
-      usdToEur: Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 0.92
+      usdToEur: Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 0.92,
+      syncApiKey: dom['setting-sync-api-key'] ? dom['setting-sync-api-key'].checked : true
     });
     if (prevEngine !== state.settings.ecoTtsEngine) {
       stopEcoAudio();
@@ -1711,6 +1825,7 @@
     updateEcoToolbarUI();
     refreshUsageUI();
     renderDashboard();
+    pushProfileToCloud();
     showToast('Paramètres enregistrés dans votre navigateur. / 設定を保存しました。', 'success');
   }
 
@@ -1718,6 +1833,7 @@
     if (!Usage) return;
     Usage.resetCurrentMonth();
     refreshUsageUI();
+    pushUsageToCloud(true);
     showToast('Compteur du mois réinitialisé à 0. / 今月のカウンターをリセットしました。', 'success');
   }
 
@@ -1750,6 +1866,7 @@
         updateEcoToolbarUI();
         refreshUsageUI();
         renderDashboard();
+        pushAllToCloud();
         showToast('Progression importée avec succès ! / インポート完了しました。', 'success');
       } catch (err) {
         showToast(err?.message || 'Erreur lors de l’importation.', 'error');
@@ -1779,11 +1896,30 @@
     dom['tab-eco'].addEventListener('click', () => switchTab('eco'));
     dom['tab-progress'].addEventListener('click', () => switchTab('progress'));
 
-    // Header & Banner Settings & Usage buttons
+    // Header & Banner Settings & Usage & Auth buttons
     dom['btn-usage-badge'].addEventListener('click', openUsageModal);
     dom['btn-open-settings'].addEventListener('click', openSettingsModal);
     dom['btn-banner-settings'].addEventListener('click', openSettingsModal);
     dom['btn-progress-open-billing'].addEventListener('click', openSettingsModal);
+
+    dom['btn-auth-login'].addEventListener('click', async () => {
+      if (!global.JarvisSync || !global.JarvisSync.isAvailable()) {
+        showToast('Connexion cloud indisponible hors ligne. / クラウド接続が利用できません。', 'error');
+        return;
+      }
+      try {
+        await global.JarvisSync.signInWithGoogle();
+      } catch (err) {
+        showToast(err?.message || 'Erreur lors de la connexion Google.', 'error');
+      }
+    });
+
+    dom['btn-auth-logout'].addEventListener('click', async () => {
+      if (global.JarvisSync) {
+        await global.JarvisSync.signOutUser();
+        showToast('Déconnecté. Le mode local reste actif. / ログアウトしました。', 'success');
+      }
+    });
 
     // Live Mode
     dom['btn-live-toggle'].addEventListener('click', toggleLiveSession);
@@ -1804,6 +1940,7 @@
       state.settings = Memory.saveSettings({ ecoTtsEngine: dom['eco-tts-select'].value });
       stopEcoAudio();
       updateEcoToolbarUI();
+      pushProfileToCloud();
     });
     dom['btn-eco-autospeak'].addEventListener('click', () => {
       const nextAuto = !state.settings.autoSpeakEco;
@@ -1812,6 +1949,7 @@
         stopEcoAudio();
       }
       updateEcoToolbarUI();
+      pushProfileToCloud();
     });
     dom['btn-eco-mute'].addEventListener('click', () => {
       const p = state.eco.player;
@@ -1838,6 +1976,7 @@
       const nextRate = speeds[(idx + 1) % speeds.length];
       state.settings = Memory.saveSettings({ speechRate: nextRate });
       updateEcoToolbarUI();
+      pushProfileToCloud();
 
       const p = state.eco.player;
       if (p.mode === 'gemini' && p.audio) {
@@ -1893,6 +2032,7 @@
       if (delBtn) {
         state.progress = Memory.deleteVocabularyItem(delBtn.getAttribute('data-vocab-del'));
         renderDashboard();
+        pushMemoryToCloud();
       }
     });
 
@@ -1901,12 +2041,14 @@
       if (toggleBtn) {
         state.progress = Memory.toggleFocusPointMastered(toggleBtn.getAttribute('data-focus-toggle'));
         renderDashboard();
+        pushMemoryToCloud();
         return;
       }
       const delBtn = e.target.closest('[data-focus-del]');
       if (delBtn) {
         state.progress = Memory.deleteFocusPoint(delBtn.getAttribute('data-focus-del'));
         renderDashboard();
+        pushMemoryToCloud();
       }
     });
 
@@ -1915,6 +2057,7 @@
       if (delBtn) {
         state.progress = Memory.deleteSession(delBtn.getAttribute('data-session-del'));
         renderDashboard();
+        pushMemoryToCloud();
       }
     });
 
@@ -1971,6 +2114,9 @@
     updateFinishButtonsState();
     renderDashboard();
     bindEvents();
+
+    attachCloudSync();
+    global.addEventListener('jarvis-sync-ready', attachCloudSync);
 
     if (global.speechSynthesis && typeof global.speechSynthesis.getVoices === 'function') {
       global.speechSynthesis.getVoices();

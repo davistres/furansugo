@@ -47,7 +47,8 @@
       browserVoiceJa: '',
       billingMode: 'paid', // 'free' | 'paid'
       monthlyCreditUsd: 10.00,
-      usdToEur: 0.92
+      usdToEur: 0.92,
+      syncApiKey: true
     };
   }
 
@@ -88,7 +89,8 @@
           : defaults.monthlyCreditUsd,
         usdToEur: typeof parsed?.usdToEur === 'number' && parsed.usdToEur > 0
           ? parsed.usdToEur
-          : defaults.usdToEur
+          : defaults.usdToEur,
+        syncApiKey: typeof parsed?.syncApiKey === 'boolean' ? parsed.syncApiKey : defaults.syncApiKey
       };
     } catch (_) {
       return defaults;
