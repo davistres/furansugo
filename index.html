@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Jarvis Français — Professeur Personnel / 専属フランス語AI講師</title>
+  <meta name="description" content="Professeur de français personnel style Jarvis avec dialogue temps réel Gemini Live, mode économique et mémoire à long terme.">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">J</div>
+        <div class="brand-text">
+          <h1>Jarvis Français</h1>
+          <p class="subtitle-ja">あなたの専属フランス語チューター</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="student-pill" id="header-student-pill" title="Profil actif / 学習者プロフィール">
+          <span class="dot"></span>
+          <span id="header-student-label">Invité · Débutant (初級)</span>
+        </div>
+        <button type="button" class="btn btn-icon" id="btn-open-settings" aria-label="Paramètres / 設定">
+          <span aria-hidden="true">⚙️</span>
+          <span class="btn-bilingual">
+            <span class="fr">Paramètres</span>
+            <span class="ja">設定</span>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Environment / API Key Warning Banner -->
+    <div class="env-banner hidden" id="env-banner" role="alert">
+      <div class="env-banner-content">
+        <span class="env-banner-icon" aria-hidden="true">⚠️</span>
+        <div id="env-banner-text"></div>
+      </div>
+      <button type="button" class="btn btn-small btn-primary" id="btn-banner-settings">
+        Configurer / 設定する
+      </button>
+    </div>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="tab-nav" role="tablist" aria-label="Modes d'apprentissage">
+      <button type="button" class="tab-btn active" role="tab" id="tab-live" aria-selected="true" data-tab="live">
+        <span class="tab-icon" aria-hidden="true">🎙️</span>
+        <span class="tab-labels">
+          <span class="fr">Jarvis Live</span>
+          <span class="ja">リアルタイム発音会話</span>
+        </span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-eco" aria-selected="false" data-tab="eco">
+        <span class="tab-icon" aria-hidden="true">💬</span>
+        <span class="tab-labels">
+          <span class="fr">Mode Économique</span>
+          <span class="ja">エコモード (無制限練習)</span>
+        </span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-progress" aria-selected="false" data-tab="progress">
+        <span class="tab-icon" aria-hidden="true">📊</span>
+        <span class="tab-labels">
+          <span class="fr">Ma Progression</span>
+          <span class="ja">学習の記録・単語帳</span>
+        </span>
+      </button>
+    </nav>
+
+    <!-- Main Panels -->
+    <main class="main-content">
+      <!-- PANEL 1: JARVIS LIVE -->
+      <section class="panel active" id="panel-live" role="tabpanel" aria-labelledby="tab-live">
+        <div class="live-stage">
+          <div class="live-top-bar">
+            <div class="status-chip" id="live-status-chip">
+              <span class="status-dot"></span>
+              <span id="live-status-text">Prêt à démarrer / 準備完了</span>
+            </div>
+            <div class="timer-pill" title="Durée de la séance / セッション時間">
+              <span aria-hidden="true">⏱️</span>
+              <span id="live-timer">00:00</span>
+            </div>
+          </div>
+
+          <!-- Animated Jarvis Orb -->
+          <div class="orb-wrapper">
+            <div class="jarvis-orb" id="jarvis-orb" data-state="idle">
+              <div class="orb-ring orb-ring-outer"></div>
+              <div class="orb-ring orb-ring-mid"></div>
+              <div class="orb-core">
+                <span class="orb-label-fr" id="orb-label-fr">JARVIS</span>
+                <span class="orb-label-ja" id="orb-label-ja">待機中</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="live-hint">
+            Parlez en français ou posez des questions en japonais. Jarvis écoute votre prononciation et vous guide en direct.<br>
+            <span class="ja-muted">フランス語で話しかけるか、日本語で質問してください。発音を聞き取りリアルタイムでアドバイスします。</span>
+          </p>
+
+          <!-- Live Controls -->
+          <div class="live-controls">
+            <button type="button" class="btn btn-primary btn-lg" id="btn-live-toggle">
+              <span aria-hidden="true">🎙️</span>
+              <span class="btn-bilingual">
+                <span class="fr" id="live-toggle-fr">Démarrer Jarvis Live</span>
+                <span class="ja" id="live-toggle-ja">ライブ会話を開始</span>
+              </span>
+            </button>
+
+            <button type="button" class="btn btn-secondary" id="btn-live-mute" disabled>
+              <span aria-hidden="true" id="live-mute-icon">🎤</span>
+              <span class="btn-bilingual">
+                <span class="fr" id="live-mute-fr">Couper le micro</span>
+                <span class="ja" id="live-mute-ja">ミュート</span>
+              </span>
+            </button>
+
+            <button type="button" class="btn btn-accent" id="btn-live-finish" disabled>
+              <span aria-hidden="true">💾</span>
+              <span class="btn-bilingual">
+                <span class="fr">Terminer et sauvegarder</span>
+                <span class="ja">終了して記録を保存</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Subtitles & Quick Text Turn -->
+        <div class="live-transcript-card">
+          <div class="card-header">
+            <h2>Sous-titres en direct <span class="ja-sub">ライブ字幕</span></h2>
+            <span class="badge" id="live-turn-count">0 échanges</span>
+          </div>
+
+          <div class="transcript-feed" id="live-transcript">
+            <div class="empty-state">
+              Les sous-titres en français et japonais s'afficheront ici en temps réel.<br>
+              <span class="ja-muted">会話のリアルタイム字幕がここに表示されます。</span>
+            </div>
+          </div>
+
+          <form class="quick-send-form" id="live-text-form">
+            <input
+              type="text"
+              id="live-text-input"
+              placeholder="Ou envoyez un message écrit pendant la session… / テキストで送信…"
+              autocomplete="off"
+              disabled
+            >
+            <button type="submit" class="btn btn-secondary" id="btn-live-send-text" disabled>
+              Envoyer / 送信
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- PANEL 2: MODE ÉCONOMIQUE -->
+      <section class="panel" id="panel-eco" role="tabpanel" aria-labelledby="tab-eco">
+        <div class="eco-toolbar">
+          <div class="eco-toolbar-left">
+            <div class="segmented" role="group" aria-label="Langue du micro / 音声認識言語">
+              <button type="button" class="seg-btn active" id="btn-eco-lang-fr" data-lang="fr-FR">🇫🇷 FR</button>
+              <button type="button" class="seg-btn" id="btn-eco-lang-ja" data-lang="ja-JP">🇯🇵 JA</button>
+            </div>
+
+            <button type="button" class="btn btn-small btn-secondary" id="btn-eco-autospeak" aria-pressed="true">
+              <span aria-hidden="true">🔊</span>
+              <span id="eco-autospeak-label">Lecture auto : ON / 自動読み上げ</span>
+            </button>
+
+            <button type="button" class="btn btn-small btn-secondary" id="btn-eco-speed">
+              <span aria-hidden="true">🐢</span>
+              <span id="eco-speed-label">Vitesse : 0.9x</span>
+            </button>
+          </div>
+
+          <div class="eco-toolbar-right">
+            <div class="timer-pill" title="Durée de la séance / セッション時間">
+              <span aria-hidden="true">⏱️</span>
+              <span id="eco-timer">00:00</span>
+            </div>
+            <button type="button" class="btn btn-accent btn-small" id="btn-eco-finish" disabled>
+              <span aria-hidden="true">💾</span>
+              <span>Terminer et sauvegarder / 終了して保存</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="eco-chat-container">
+          <div class="eco-messages" id="eco-messages">
+            <div class="eco-welcome">
+              <h3>Bienvenue dans le Mode Économique 💬</h3>
+              <p>
+                Pratiquez librement pendant des heures grâce au texte et à la voix du navigateur, tout en gardant la même mémoire à long terme que Jarvis Live.<br>
+                <span class="ja-muted">ブラウザの音声機能とテキストAPIを使うため、時間を気にせず何度でも練習できます。学習記憶はLiveモードと共有されます。</span>
+              </p>
+              <div class="starter-chips" id="eco-starter-chips">
+                <button type="button" class="chip-btn" data-prompt="Bonjour Jarvis ! Je veux réviser les salutations et me présenter en français.">
+                  👋 Se présenter / 自己紹介を練習
+                </button>
+                <button type="button" class="chip-btn" data-prompt="Comment bien prononcer le « u » et le « ou » en français ? Explique-moi en japonais avec des exemples.">
+                  👄 Son u / ou / 「u」と「ou」の発音
+                </button>
+                <button type="button" class="chip-btn" data-prompt="Faisons un petit jeu de rôle : je commande un café et un croissant à Paris.">
+                  🥐 Café à Paris / パリのカフェ注文
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <form class="eco-input-dock" id="eco-form">
+            <button type="button" class="btn btn-mic" id="btn-eco-mic" title="Dicter au micro / マイク入力">
+              <span aria-hidden="true">🎤</span>
+              <span class="mic-status-label" id="eco-mic-label">Parler</span>
+            </button>
+            <textarea
+              id="eco-input"
+              rows="1"
+              placeholder="Écrivez ou parlez en français / フランス語または日本語で入力…"
+            ></textarea>
+            <button type="submit" class="btn btn-primary" id="btn-eco-send">
+              Envoyer / 送信
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- PANEL 3: MA PROGRESSION -->
+      <section class="panel" id="panel-progress" role="tabpanel" aria-labelledby="tab-progress">
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Temps total pratiqué <span class="ja-sub">累計学習時間</span></span>
+            <strong class="kpi-value" id="kpi-total-time">0 min</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Séances terminées <span class="ja-sub">完了レッスン数</span></span>
+            <strong class="kpi-value" id="kpi-sessions-count">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Vocabulaire appris <span class="ja-sub">習得単語・表現</span></span>
+            <strong class="kpi-value" id="kpi-vocab-count">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Niveau actuel <span class="ja-sub">現在のレベル</span></span>
+            <strong class="kpi-value" id="kpi-level">Débutant (初級)</strong>
+          </div>
+        </div>
+
+        <!-- Next Suggestion + Compact Memory -->
+        <div class="memory-banner" id="progress-memory-banner">
+          <div class="memory-banner-main">
+            <div>
+              <h3>Prochaine étape conseillée <span class="ja-sub">次回のレッスン提案</span></h3>
+              <p id="next-suggestion-text">Terminez votre première séance pour recevoir une recommandation personnalisée ! / 最初のレッスンを終えると、次回のおすすめが表示されます。</p>
+            </div>
+            <button type="button" class="btn btn-small btn-secondary" id="btn-toggle-compact-profile">
+              Mémoire Jarvis / 記憶プロフィール
+            </button>
+          </div>
+          <pre class="compact-profile-box hidden" id="compact-profile-box"></pre>
+        </div>
+
+        <div class="dashboard-columns">
+          <!-- Vocabulary List -->
+          <div class="dash-card">
+            <div class="card-header">
+              <h3>Vocabulaire appris <span class="ja-sub">覚えた単語・フレーズ</span></h3>
+              <input
+                type="search"
+                id="vocab-search"
+                class="search-input"
+                placeholder="Rechercher… / 検索"
+                aria-label="Rechercher dans le vocabulaire"
+              >
+            </div>
+            <div class="vocab-list" id="vocab-list"></div>
+          </div>
+
+          <!-- Focus Points -->
+          <div class="dash-card">
+            <div class="card-header">
+              <h3>Points à travailler <span class="ja-sub">発音・文法の課題</span></h3>
+            </div>
+            <div class="focus-list" id="focus-list"></div>
+          </div>
+        </div>
+
+        <!-- Sessions History -->
+        <div class="dash-card">
+          <div class="card-header">
+            <h3>Historique des séances <span class="ja-sub">過去のレッスン履歴</span></h3>
+          </div>
+          <div class="sessions-list" id="sessions-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: SETTINGS -->
+  <div class="modal-backdrop hidden" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-title">⚙️ Paramètres & Sauvegarde <span class="ja-sub">設定とバックアップ</span></h2>
+        <button type="button" class="btn-close" id="btn-close-settings" aria-label="Fermer">✕</button>
+      </div>
+
+      <form id="settings-form" class="modal-body">
+        <div class="form-group">
+          <label for="setting-api-key">
+            Clé API Google Gemini <span class="ja-sub">Google Gemini APIキー</span>
+          </label>
+          <div class="input-with-action">
+            <input
+              type="password"
+              id="setting-api-key"
+              placeholder="AIza..."
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button type="button" class="btn btn-small btn-secondary" id="btn-toggle-key-vis">👁️</button>
+          </div>
+          <small class="form-help">
+            Stockée uniquement dans le <code>localStorage</code> de votre navigateur. Jamais envoyée ailleurs que vers Google Gemini.<br>
+            <span class="ja-muted">ブラウザのlocalStorageにのみ保存され、外部サーバーには送信されません。</span>
+          </small>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="setting-student-name">
+              Prénom de l'élève <span class="ja-sub">お名前</span>
+            </label>
+            <input type="text" id="setting-student-name" placeholder="Ex : Yumi / ゆみ">
+          </div>
+
+          <div class="form-group">
+            <label for="setting-level">
+              Niveau de français <span class="ja-sub">フランス語レベル</span>
+            </label>
+            <select id="setting-level">
+              <option value="debutant">Débutant / 初級</option>
+              <option value="intermediaire">Intermédiaire / 中級</option>
+              <option value="avance">Avancé / 上級</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-voice">
+            Voix de Jarvis (Mode Live) <span class="ja-sub">Jarvisの声 (ライブモード)</span>
+          </label>
+          <select id="setting-voice"></select>
+        </div>
+
+        <details class="advanced-details">
+          <summary>Options avancées des modèles / モデル詳細設定</summary>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="setting-live-model">Modèle Live (WebSocket)</label>
+              <input type="text" id="setting-live-model" value="gemini-4-live">
+            </div>
+            <div class="form-group">
+              <label for="setting-text-model">Modèle Texte & Bilan (REST)</label>
+              <input type="text" id="setting-text-model" value="gemini-4-hydrogen">
+            </div>
+          </div>
+        </details>
+
+        <hr class="divider">
+
+        <div class="backup-section">
+          <h3>Transfert & Sauvegarde <span class="ja-sub">データのエクスポート・インポート</span></h3>
+          <p class="form-help">
+            Exportez votre progression pour la transférer vers un autre appareil. Par sécurité, la clé API n'est jamais incluse dans le fichier <code>.json</code>.<br>
+            <span class="ja-muted">安全のため、JSONファイルにAPIキーは含まれません。</span>
+          </p>
+          <div class="backup-actions">
+            <button type="button" class="btn btn-secondary" id="btn-export-json">
+              📤 Exporter ma progression (.json) <span class="ja-inline">書き出し</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-import-json">
+              📥 Importer une progression (.json) <span class="ja-inline">読み込み</span>
+            </button>
+            <input type="file" id="input-import-file" accept=".json,application/json" class="hidden">
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-settings">Annuler / キャンセル</button>
+          <button type="submit" class="btn btn-primary">Enregistrer / 保存する</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SESSION SUMMARY -->
+  <div class="modal-backdrop hidden" id="modal-summary" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="summary-title">✨ Bilan de la séance <span class="ja-sub">レッスン振り返り</span></h2>
+        <button type="button" class="btn-close" id="btn-close-summary" aria-label="Fermer">✕</button>
+      </div>
+
+      <div class="modal-body" id="summary-modal-body">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="./memory.js"></script>
+  <script src="./live-client.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
