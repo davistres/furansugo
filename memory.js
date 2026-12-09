@@ -20,10 +20,21 @@
   ];
 
   const LEVEL_LABELS = {
-    debutant: { fr: 'Débutant', ja: '初級' },
-    intermediaire: { fr: 'Intermédiaire', ja: '中級' },
-    avance: { fr: 'Avancé', ja: '上級' }
+    A0: { fr: 'A0 · Grand débutant', shortFr: 'A0', ja: '入門' },
+    A1: { fr: 'A1 · Débutant', shortFr: 'A1', ja: '初級' },
+    A2: { fr: 'A2 · Élémentaire', shortFr: 'A2', ja: '初中級' },
+    B1: { fr: 'B1 · Intermédiaire', shortFr: 'B1', ja: '中級' },
+    B2: { fr: 'B2 · Avancé', shortFr: 'B2', ja: '中上級' },
+    C1: { fr: 'C1 · Autonome', shortFr: 'C1', ja: '上級' }
   };
+
+  function normalizeLevel(raw) {
+    if (LEVEL_LABELS[raw]) return raw;
+    if (raw === 'debutant') return 'A0';
+    if (raw === 'intermediaire') return 'B1';
+    if (raw === 'avance') return 'C1';
+    return 'A0';
+  }
 
   function normalizeSpeechRate(val) {
     if (typeof val !== 'number' || !Number.isFinite(val)) return 1;
@@ -36,7 +47,7 @@
     return {
       apiKey: '',
       studentName: '',
-      level: 'debutant',
+      level: 'A0',
       voice: 'Aoede',
       liveModel: 'gemini-4-live',
       textModel: 'gemini-4-hydrogen',
@@ -59,7 +70,9 @@
       sessions: [],
       vocabulary: [],
       focusPoints: [],
-      compactProfile: ''
+      compactProfile: '',
+      activeSuggestions: [],
+      completedSuggestionIds: []
     };
   }
 
@@ -72,7 +85,7 @@
       return {
         ...defaults,
         ...(parsed && typeof parsed === 'object' ? parsed : {}),
-        level: LEVEL_LABELS[parsed?.level] ? parsed.level : defaults.level,
+        level: normalizeLevel(parsed?.level),
         voice: VOICES.some((v) => v.id === parsed?.voice) ? parsed.voice : defaults.voice,
         speechRate: typeof parsed?.speechRate === 'number'
           ? normalizeSpeechRate(parsed.speechRate)
@@ -103,6 +116,7 @@
       ...current,
       ...(partial && typeof partial === 'object' ? partial : {})
     };
+    next.level = normalizeLevel(next.level);
     global.localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
     return next;
   }
@@ -116,7 +130,11 @@
       sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
       vocabulary: Array.isArray(raw.vocabulary) ? raw.vocabulary : [],
       focusPoints: Array.isArray(raw.focusPoints) ? raw.focusPoints : [],
-      compactProfile: typeof raw.compactProfile === 'string' ? raw.compactProfile : ''
+      compactProfile: typeof raw.compactProfile === 'string' ? raw.compactProfile : '',
+      activeSuggestions: Array.isArray(raw.activeSuggestions) ? raw.activeSuggestions : [],
+      completedSuggestionIds: Array.isArray(raw.completedSuggestionIds)
+        ? Array.from(new Set(raw.completedSuggestionIds.filter((id) => typeof id === 'string' && id.trim())))
+        : []
     };
   }
 
@@ -140,24 +158,39 @@
     const s = settings || loadSettings();
     const p = progress || loadProgress();
     const studentName = (s.studentName || '').trim() || 'élève (生徒さん)';
-    const levelInfo = LEVEL_LABELS[s.level] || LEVEL_LABELS.debutant;
+    const levelCode = normalizeLevel(s.level);
+    const levelInfo = LEVEL_LABELS[levelCode] || LEVEL_LABELS.A0;
 
     let levelGuidance = '';
-    if (s.level === 'debutant') {
+    if (levelCode === 'A0') {
       levelGuidance = [
-        '- Niveau Débutant (初級) : utilise des phrases françaises courtes, simples et très claires.',
-        '- Parle à un rythme doux et articulé. Donne toujours le sens ou des explications rassurantes en japonais dès qu\'un mot ou une règle est nouvelle.',
-        '- Félicite chaque effort et guide l\'élève pas à pas pour qu\'elle ose répondre en français.'
+        '- Niveau A0 · Grand débutant (入門) : l\'élève débute tout juste. Utilise des mots isolés ou des phrases françaises ultra-courtes (3 à 5 mots), prononcées lentement et clairement.',
+        '- Donne systématiquement la traduction et des repères rassurants en japonais. Félicite chaque tentative.'
       ].join('\n');
-    } else if (s.level === 'intermediaire') {
+    } else if (levelCode === 'A1') {
       levelGuidance = [
-        '- Niveau Intermédiaire (中級) : mène un dialogue naturel en français adapté au quotidien, en introduisant des expressions courantes.',
-        '- Utilise le japonais de manière ciblée pour clarifier les nuances de grammaire, le vocabulaire abstrait ou les corrections fines.'
+        '- Niveau A1 · Débutant (初級) : utilise des phrases françaises courtes, simples et concrètes (présent, questions simples).',
+        '- Parle à un rythme doux et articulé, en expliquant en japonais dès qu\'un mot ou une règle est nouvelle.'
+      ].join('\n');
+    } else if (levelCode === 'A2') {
+      levelGuidance = [
+        '- Niveau A2 · Élémentaire (初中級) : dialogue sur des situations quotidiennes simples (passé composé, comparatifs, imprévus).',
+        '- Explique les règles de grammaire et de prononciation en japonais quand c\'est utile tout en encourageant des phrases complètes en français.'
+      ].join('\n');
+    } else if (levelCode === 'B1') {
+      levelGuidance = [
+        '- Niveau B1 · Intermédiaire (中級) : mène un dialogue naturel en français adapté au quotidien, aux souvenirs et aux opinions.',
+        '- Utilise le japonais de manière ciblée pour clarifier les nuances grammaticales ou les corrections fines.'
+      ].join('\n');
+    } else if (levelCode === 'B2') {
+      levelGuidance = [
+        '- Niveau B2 · Avancé (中上級) : échange fluide et argumenté en français (actualité, société, registres, subjonctif/conditionnel).',
+        '- N\'interviens en japonais que pour des subtilités culturelles, des nuances lexicales précises ou des corrections phonétiques ciblées.'
       ].join('\n');
     } else {
       levelGuidance = [
-        '- Niveau Avancé (上級) : dialogue fluide et naturel en français sur des sujets variés (nuances, registre familier/soutenu, idiomes).',
-        '- Interviens en japonais uniquement pour des explications étymologiques, subtilités culturelles ou corrections phonétiques très précises.'
+        '- Niveau C1 · Autonome (上級) : dialogue exigeant et naturel en français sur des sujets complexes (idiomes, rhétorique, prosodie fine).',
+        '- Interviens en japonais uniquement sur demande ou pour des subtilités étymologiques et culturelles très pointues.'
       ].join('\n');
     }
 
@@ -227,7 +260,7 @@
     return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
   }
 
-  async function generateSessionSummary({ apiKey, textModel, transcript, durationSeconds, mode, settings, progress }) {
+  async function generateSessionSummary({ apiKey, textModel, transcript, durationSeconds, mode, settings, progress, activeSuggestions, clickedSuggestionIds }) {
     if (!apiKey) {
       throw new Error('Clé API Gemini manquante. / Gemini APIキーが設定されていません。');
     }
@@ -243,13 +276,20 @@
       .join('\n');
 
     const studentName = (settings && settings.studentName) || 'Élève';
-    const level = (settings && settings.level) || 'debutant';
+    const level = normalizeLevel(settings && settings.level);
     const existingProfile = (progress && progress.compactProfile) || '(aucun profil précédent)';
+    const activeList = Array.isArray(activeSuggestions) ? activeSuggestions : [];
+    const clickedSet = new Set(Array.isArray(clickedSuggestionIds) ? clickedSuggestionIds : []);
+    const activeListText = activeList.length > 0
+      ? activeList.map((s) => `- ${s.id} : "${s.titleFr}" (tag: ${s.topicTag}${clickedSet.has(s.id) ? ', CLIQUÉE par l’élève' : ''})`).join('\n')
+      : '(aucune suggestion active)';
 
     const prompt = [
       'Analyse cette séance de cours de français entre Jarvis (professeur) et son élève japonaise.',
-      `Élève : ${studentName} | Niveau : ${level} | Mode : ${mode === 'live' ? 'Live vocal' : 'Mode Économique'} | Durée : ${durationSeconds} secondes.`,
+      `Élève : ${studentName} | Niveau CECRL : ${level} | Mode : ${mode === 'live' ? 'Live vocal' : 'Mode Économique'} | Durée : ${durationSeconds} secondes.`,
       `Profil mémoire compact précédent :\n${existingProfile}`,
+      '',
+      `Suggestions de cours actuellement affichées à l'élève :\n${activeListText}`,
       '',
       'Retourne UNIQUEMENT un objet JSON valide respectant exactement cette structure :',
       '{',
@@ -263,11 +303,13 @@
       '  ],',
       '  "nextSuggestionFr": "Idée concrète et motivante pour la prochaine séance (en français)",',
       '  "nextSuggestionJa": "次回レッスンへの提案（日本語）",',
-      '  "compactProfile": "Profil mémoire cumulatif mis à jour (maximum 180 mots, mélange clair FR/JA résumant les acquis, le niveau réel observé, le vocabulaire clé et les axes prioritaires pour les futures séances)"',
+      '  "compactProfile": "Profil mémoire cumulatif mis à jour (maximum 180 mots, mélange clair FR/JA résumant les acquis, le niveau réel observé, le vocabulaire clé et les axes prioritaires pour les futures séances)",',
+      '  "completedSuggestionIds": ["id_de_la_suggestion_traitee"]',
       '}',
       'Règles :',
       '- "category" dans focusPoints doit être strictement "pronunciation" ou "grammar".',
       '- Extrais uniquement le vocabulaire et les points réellement pertinents issus de la séance (0 à 12 mots, 0 à 5 points).',
+      '- Dans "completedSuggestionIds", liste uniquement les IDs exacts des suggestions ci-dessus qui ont été cliquées OU dont le thème a clairement été travaillé pendant la séance (laisse [] si aucune ne correspond).',
       '',
       'TRANSCRIPTION DE LA SÉANCE :',
       formattedTranscript
@@ -333,6 +375,15 @@
           }))
       : [];
 
+    const validActiveIds = new Set(activeList.map((s) => s.id));
+    const aiCompleted = Array.isArray(parsed.completedSuggestionIds)
+      ? parsed.completedSuggestionIds.filter((id) => typeof id === 'string' && validActiveIds.has(id))
+      : [];
+    const completedSuggestionIds = Array.from(new Set([
+      ...aiCompleted,
+      ...Array.from(clickedSet).filter((id) => validActiveIds.has(id))
+    ]));
+
     return {
       summaryFr: typeof parsed.summaryFr === 'string' ? parsed.summaryFr.trim() : '',
       summaryJa: typeof parsed.summaryJa === 'string' ? parsed.summaryJa.trim() : '',
@@ -340,7 +391,8 @@
       focusPoints,
       nextSuggestionFr: typeof parsed.nextSuggestionFr === 'string' ? parsed.nextSuggestionFr.trim() : '',
       nextSuggestionJa: typeof parsed.nextSuggestionJa === 'string' ? parsed.nextSuggestionJa.trim() : '',
-      compactProfile: typeof parsed.compactProfile === 'string' ? parsed.compactProfile.trim() : ''
+      compactProfile: typeof parsed.compactProfile === 'string' ? parsed.compactProfile.trim() : '',
+      completedSuggestionIds
     };
   }
 
@@ -463,7 +515,7 @@
       exportedAt: new Date().toISOString(),
       profile: {
         studentName: settings.studentName || '',
-        level: settings.level || 'debutant',
+        level: normalizeLevel(settings.level),
         voice: settings.voice || 'Aoede',
         speechRate: settings.speechRate || 1,
         ecoTtsEngine: settings.ecoTtsEngine || 'gemini-3.8-flash-lite-tts',
@@ -499,7 +551,7 @@
         studentName: typeof parsed.profile.studentName === 'string'
           ? parsed.profile.studentName
           : currentSettings.studentName,
-        level: LEVEL_LABELS[parsed.profile.level] ? parsed.profile.level : currentSettings.level,
+        level: parsed.profile.level ? normalizeLevel(parsed.profile.level) : currentSettings.level,
         voice: VOICES.some((v) => v.id === parsed.profile.voice) ? parsed.profile.voice : currentSettings.voice,
         speechRate: typeof parsed.profile.speechRate === 'number'
           ? normalizeSpeechRate(parsed.profile.speechRate)
@@ -537,6 +589,7 @@
   global.JarvisMemory = {
     VOICES,
     LEVEL_LABELS,
+    normalizeLevel,
     getDefaultSettings,
     getDefaultProgress,
     loadSettings,

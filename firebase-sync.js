@@ -64,12 +64,16 @@ function getDocRefs(uid) {
   };
 }
 
+function getSharedCatalogRef(level) {
+  return doc(db, 'shared_catalog', `suggestions_${level}`);
+}
+
 function buildProfilePayload(settings) {
   const s = settings || {};
   const includeKey = s.syncApiKey !== false;
   return sanitizeForFirestore({
     studentName: s.studentName || '',
-    level: s.level || 'debutant',
+    level: s.level || 'A0',
     voice: s.voice || 'Aoede',
     speechRate: typeof s.speechRate === 'number' ? s.speechRate : 1,
     autoSpeakEco: typeof s.autoSpeakEco === 'boolean' ? s.autoSpeakEco : true,
@@ -94,6 +98,8 @@ function hasMeaningfulProgress(progress) {
     (Array.isArray(progress.sessions) && progress.sessions.length > 0) ||
     (Array.isArray(progress.vocabulary) && progress.vocabulary.length > 0) ||
     (Array.isArray(progress.focusPoints) && progress.focusPoints.length > 0) ||
+    (Array.isArray(progress.activeSuggestions) && progress.activeSuggestions.length > 0) ||
+    (Array.isArray(progress.completedSuggestionIds) && progress.completedSuggestionIds.length > 0) ||
     (progress.compactProfile && progress.compactProfile.trim())
   );
 }
@@ -155,6 +161,9 @@ async function hydrateOrSeedFromCloud(user) {
         writeMemory(user.uid, localProgress),
         localUsage ? writeUsage(user.uid, localUsage) : Promise.resolve()
       ]);
+      try {
+        await JarvisSync.loadSharedCatalog(localSettings.level || 'A0');
+      } catch (_) {}
       setSyncStatus('synced');
       return;
     }
@@ -190,6 +199,11 @@ async function hydrateOrSeedFromCloud(user) {
     } else if (localUsage && hasMeaningfulUsage(localUsage)) {
       await writeUsage(user.uid, localUsage);
     }
+
+    // Also warm/seed shared_catalog for the user's current CECRL level
+    try {
+      await JarvisSync.loadSharedCatalog(updatedSettings.level || 'A0');
+    } catch (_) {}
 
     setSyncStatus('synced');
     if (typeof callbacks.onCloudLoaded === 'function') {
@@ -397,6 +411,63 @@ const JarvisSync = {
       console.warn('syncAll error:', err);
       setSyncStatus('error');
       return false;
+    }
+  },
+
+  async loadSharedCatalog(level) {
+    const Suggestions = window.JarvisSuggestions;
+    const lvl = Suggestions ? Suggestions.normalizeLevel(level) : (level || 'A0');
+    const localFallback = Suggestions ? Suggestions.getLocalCatalog(lvl) : [];
+    if (!this.isSignedIn() || !Suggestions) {
+      return localFallback;
+    }
+
+    try {
+      const ref = getSharedCatalogRef(lvl);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        const base = Suggestions.getBaseCatalog(lvl);
+        await setDoc(ref, sanitizeForFirestore({
+          level: lvl,
+          items: base,
+          updatedAt: new Date().toISOString()
+        }));
+        return Suggestions.saveLocalCatalog(lvl, base);
+      }
+
+      const data = snap.data() || {};
+      const cloudItems = Array.isArray(data.items) ? data.items : [];
+      return Suggestions.saveLocalCatalog(lvl, cloudItems);
+    } catch (err) {
+      console.warn('loadSharedCatalog error:', err);
+      return localFallback;
+    }
+  },
+
+  async appendSharedCatalog(level, newItems) {
+    const Suggestions = window.JarvisSuggestions;
+    const lvl = Suggestions ? Suggestions.normalizeLevel(level) : (level || 'A0');
+    const incoming = Array.isArray(newItems) ? newItems : [];
+    const localMerged = Suggestions ? Suggestions.saveLocalCatalog(lvl, incoming) : incoming;
+
+    if (!this.isSignedIn() || !Suggestions || incoming.length === 0) {
+      return localMerged;
+    }
+
+    try {
+      const ref = getSharedCatalogRef(lvl);
+      const snap = await getDoc(ref);
+      const existingCloud = snap.exists() && Array.isArray(snap.data()?.items) ? snap.data().items : [];
+      const merged = Suggestions.mergeCatalogLists(lvl, existingCloud, localMerged);
+      await setDoc(ref, sanitizeForFirestore({
+        level: lvl,
+        items: merged,
+        updatedAt: new Date().toISOString()
+      }));
+      return Suggestions.saveLocalCatalog(lvl, merged);
+    } catch (err) {
+      console.warn('appendSharedCatalog error:', err);
+      return localMerged;
     }
   }
 };

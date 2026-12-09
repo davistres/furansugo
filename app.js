@@ -9,6 +9,7 @@
   const Memory = global.JarvisMemory;
   const LiveClient = global.JarvisLiveClient;
   const Usage = global.JarvisUsage;
+  const Suggestions = global.JarvisSuggestions;
 
   const state = {
     settings: Memory.loadSettings(),
@@ -45,7 +46,8 @@
       elapsedSeconds: 0,
       timerId: null,
       lastMode: 'live',
-      transcript: [] // { role: 'user'|'model', text, mode, timestamp }
+      transcript: [], // { role: 'user'|'model', text, mode, timestamp }
+      clickedSuggestionIds: []
     },
     pendingSummary: null
   };
@@ -65,11 +67,13 @@
       'btn-live-toggle', 'live-toggle-fr', 'live-toggle-ja',
       'btn-live-mute', 'live-mute-icon', 'live-mute-fr', 'live-mute-ja',
       'btn-live-finish', 'live-turn-count', 'live-transcript',
+      'live-suggestions-box', 'live-suggestions-level', 'btn-live-refresh-suggestions', 'live-suggestions-list',
       'live-text-form', 'live-text-input', 'btn-live-send-text',
       'btn-eco-lang-fr', 'btn-eco-lang-ja', 'eco-tts-select', 'btn-eco-autospeak', 'eco-autospeak-label',
       'btn-eco-mute', 'eco-mute-icon', 'eco-mute-label',
       'btn-eco-speed', 'eco-speed-label', 'eco-timer', 'btn-eco-finish',
-      'eco-messages', 'eco-starter-chips', 'eco-form', 'btn-eco-mic', 'eco-mic-label',
+      'eco-suggestions-box', 'eco-suggestions-level', 'btn-eco-refresh-suggestions', 'eco-suggestions-list',
+      'eco-messages', 'eco-form', 'btn-eco-mic', 'eco-mic-label',
       'eco-input', 'btn-eco-send',
       'kpi-total-time', 'kpi-sessions-count', 'kpi-vocab-count', 'kpi-level',
       'next-suggestion-text', 'btn-toggle-compact-profile', 'compact-profile-box',
@@ -140,9 +144,13 @@
 
   function refreshHeaderAndBanner() {
     const s = state.settings;
-    const lvl = Memory.LEVEL_LABELS[s.level] || Memory.LEVEL_LABELS.debutant;
-    const name = (s.studentName || '').trim() || 'Élève';
-    dom['header-student-label'].textContent = `${name} · ${lvl.fr} (${lvl.ja})`;
+    const lvlCode = Memory.normalizeLevel(s.level);
+    const lvl = Memory.LEVEL_LABELS[lvlCode] || Memory.LEVEL_LABELS.A0;
+    const isSignedIn = Boolean(global.JarvisSync && global.JarvisSync.isSignedIn());
+    const name = (s.studentName || '').trim();
+    dom['header-student-label'].textContent = !isSignedIn && name
+      ? `${name} · ${lvl.shortFr} (${lvl.ja})`
+      : `${lvl.shortFr} (${lvl.ja})`;
 
     const warnings = [];
     if (global.location.protocol === 'file:') {
@@ -216,11 +224,13 @@
     clearEcoAudioCache();
     state.session.elapsedSeconds = 0;
     state.session.transcript = [];
+    state.session.clickedSuggestionIds = [];
     state.liveDraft = { user: '', model: '', activeRole: null };
     state.eco.history = [];
     updateTimersUI();
     updateFinishButtonsState();
     renderLiveTranscript();
+    renderSuggestionsUI();
   }
 
   function updateFinishButtonsState() {
@@ -344,7 +354,11 @@
     updateFinishButtonsState();
   }
 
-  async function toggleLiveSession() {
+  async function toggleLiveSession(startOptions) {
+    const initialPrompt = startOptions && typeof startOptions.initialPrompt === 'string'
+      ? startOptions.initialPrompt.trim()
+      : '';
+
     if (state.liveClient && (state.liveState === 'listening' || state.liveState === 'speaking' || state.liveState === 'connecting')) {
       finalizeLiveDraft();
       renderLiveTranscript();
@@ -453,8 +467,13 @@
         model: state.settings.liveModel || 'gemini-4-live',
         voice: state.settings.voice || 'Aoede',
         systemInstruction,
-        sendInitialGreeting: state.session.transcript.length === 0
+        sendInitialGreeting: !initialPrompt && state.session.transcript.length === 0
       });
+      if (initialPrompt) {
+        pushTranscriptTurn('user', initialPrompt, 'live');
+        renderLiveTranscript();
+        state.liveClient.sendTextTurn(initialPrompt);
+      }
       showToast('Jarvis Live connecté ! Parlez quand vous voulez.', 'success');
     } catch (err) {
       showToast(err?.message || 'Échec de connexion à Jarvis Live.', 'error');
@@ -1203,7 +1222,8 @@
     state.pendingSummary = {
       transcript: [...state.session.transcript],
       durationSeconds: state.session.elapsedSeconds,
-      mode: triggeredMode || state.session.lastMode || 'live'
+      mode: triggeredMode || state.session.lastMode || 'live',
+      clickedSuggestionIds: [...state.session.clickedSuggestionIds]
     };
 
     await runPendingSummarization();
@@ -1228,7 +1248,9 @@
         durationSeconds: state.pendingSummary.durationSeconds,
         mode: state.pendingSummary.mode,
         settings: state.settings,
-        progress: state.progress
+        progress: state.progress,
+        activeSuggestions: state.progress.activeSuggestions,
+        clickedSuggestionIds: state.pendingSummary.clickedSuggestionIds
       });
 
       const { progress, session } = Memory.commitSessionSummary({
@@ -1243,7 +1265,19 @@
       renderEcoWelcomeBack();
       renderDashboard();
       refreshUsageUI();
-      pushMemoryToCloud();
+
+      // Priority 1 (0-token catalog) -> Priority 2 (AI enrichment) for handled suggestions
+      if (Array.isArray(summaryData.completedSuggestionIds) && summaryData.completedSuggestionIds.length > 0) {
+        await replaceSuggestions({
+          replaceIds: summaryData.completedSuggestionIds,
+          markCompleted: true,
+          focusPoints: summaryData.focusPoints,
+          compactProfile: summaryData.compactProfile
+        });
+      } else {
+        pushMemoryToCloud();
+      }
+
       pushUsageToCloud(true);
       renderSavedSummaryModal(session);
       showToast('Séance sauvegardée dans votre mémoire à long terme !', 'success');
@@ -1339,23 +1373,229 @@
       <div class="eco-welcome">
         <h3>Nouvelle séance prête 💬</h3>
         <p>
-          La séance précédente a été mémorisée par Jarvis. Continuez votre apprentissage à votre rythme !<br>
-          <span class="ja-muted">前回の記録はJarvisに保存されました。新しい練習を始めましょう！</span>
+          La séance précédente a été mémorisée par Jarvis. Choisissez une des 5 idées de cours ci-dessus ou écrivez librement !<br>
+          <span class="ja-muted">前回の記録はJarvisに保存されました。上のテーマを選ぶか、自由にメッセージを送って練習しましょう！</span>
         </p>
-        <div class="starter-chips" id="eco-starter-chips">
-          <button type="button" class="chip-btn" data-prompt="Bonjour Jarvis ! Révisons ce que nous avons vu la dernière fois.">
-            🔁 Réviser la dernière leçon / 前回の復習
-          </button>
-          <button type="button" class="chip-btn" data-prompt="Faisons un exercice de prononciation sur un son difficile pour les Japonais.">
-            👄 Exercice de prononciation / 発音練習
-          </button>
-          <button type="button" class="chip-btn" data-prompt="Propose-moi un mini dialogue de la vie quotidienne en français.">
-            ☕ Dialogue du quotidien / 日常会話
-          </button>
-        </div>
       </div>`;
-    dom['eco-starter-chips'] = document.getElementById('eco-starter-chips');
-    bindStarterChips();
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* 5 Smart Persistent Suggestions & Shared Catalog                            */
+  /* -------------------------------------------------------------------------- */
+
+  function renderSuggestionsUI() {
+    const level = Memory.normalizeLevel(state.settings.level);
+    const items = Array.isArray(state.progress.activeSuggestions) ? state.progress.activeSuggestions : [];
+    const usedSet = new Set(state.session.clickedSuggestionIds || []);
+
+    if (dom['live-suggestions-level']) dom['live-suggestions-level'].textContent = level;
+    if (dom['eco-suggestions-level']) dom['eco-suggestions-level'].textContent = level;
+
+    const html = items.length > 0
+      ? items.map((s) => {
+          const isUsed = usedSet.has(s.id);
+          return `
+            <button type="button" class="suggestion-chip ${isUsed ? 'is-used' : ''}" data-suggestion-id="${escapeHtml(s.id)}">
+              <span class="suggestion-emoji" aria-hidden="true">${escapeHtml(s.emoji || '💬')}</span>
+              <span class="suggestion-text">
+                <span class="suggestion-fr">${escapeHtml(s.titleFr)}${isUsed ? ' ✓' : ''}</span>
+                <span class="suggestion-ja">${escapeHtml(s.titleJa || '')}</span>
+              </span>
+            </button>`;
+        }).join('')
+      : '<div class="ja-muted">Chargement des suggestions…</div>';
+
+    if (dom['live-suggestions-list']) dom['live-suggestions-list'].innerHTML = html;
+    if (dom['eco-suggestions-list']) dom['eco-suggestions-list'].innerHTML = html;
+  }
+
+  async function getCatalogForLevel(level) {
+    const lvl = Memory.normalizeLevel(level);
+    if (global.JarvisSync && global.JarvisSync.isSignedIn() && typeof global.JarvisSync.loadSharedCatalog === 'function') {
+      return global.JarvisSync.loadSharedCatalog(lvl);
+    }
+    return Suggestions ? Suggestions.getLocalCatalog(lvl) : [];
+  }
+
+  async function ensureSuggestionsForLevel(level, options) {
+    if (!Suggestions) return;
+    const opts = options || {};
+    const lvl = Memory.normalizeLevel(level);
+    const current = Array.isArray(state.progress.activeSuggestions) ? state.progress.activeSuggestions : [];
+    const validForLevel = current.filter((item) => item && item.level === lvl);
+
+    if (!opts.forceLevelReset && validForLevel.length === 5) {
+      renderSuggestionsUI();
+      return;
+    }
+
+    const catalog = await getCatalogForLevel(lvl);
+    const { active } = Suggestions.pickReplacements({
+      level: lvl,
+      currentActive: opts.forceLevelReset ? [] : validForLevel,
+      completedIds: state.progress.completedSuggestionIds || [],
+      replaceIds: [],
+      catalogItems: catalog,
+      targetCount: 5
+    });
+
+    let finalActive = active;
+    if (finalActive.length < 5) {
+      finalActive = Suggestions.fillFallbackCycle({
+        level: lvl,
+        currentActive: finalActive,
+        catalogItems: catalog,
+        replaceIds: [],
+        targetCount: 5
+      });
+    }
+
+    state.progress = Memory.saveProgress({
+      ...state.progress,
+      activeSuggestions: finalActive
+    });
+    renderSuggestionsUI();
+
+    if (opts.syncCloud) {
+      pushMemoryToCloud();
+    }
+  }
+
+  async function replaceSuggestions({ replaceIds, markCompleted, focusPoints, compactProfile }) {
+    if (!Suggestions) return;
+    const lvl = Memory.normalizeLevel(state.settings.level);
+    const idsToReplace = Array.isArray(replaceIds) ? replaceIds.filter(Boolean) : [];
+
+    let completedIds = Array.isArray(state.progress.completedSuggestionIds)
+      ? state.progress.completedSuggestionIds.slice()
+      : [];
+
+    if (markCompleted && idsToReplace.length > 0) {
+      completedIds = Array.from(new Set([...completedIds, ...idsToReplace]));
+    }
+
+    // Priority 1 (0 token): pick unseen suggestions from shared catalog
+    const catalog = await getCatalogForLevel(lvl);
+    const picked = Suggestions.pickReplacements({
+      level: lvl,
+      currentActive: state.progress.activeSuggestions || [],
+      completedIds,
+      replaceIds: idsToReplace,
+      catalogItems: catalog,
+      targetCount: 5
+    });
+
+    let nextActive = picked.active;
+
+    // Priority 2: enrich shared catalog with Gemini ONLY if unseen pool is exhausted
+    if (picked.missingCount > 0 && state.settings.apiKey) {
+      try {
+        const excludeTitles = [
+          ...catalog.map((s) => s.titleFr),
+          ...nextActive.map((s) => s.titleFr)
+        ];
+        const generated = await Suggestions.generateCatalogSuggestions({
+          apiKey: state.settings.apiKey,
+          textModel: state.settings.textModel || 'gemini-4-hydrogen',
+          level: lvl,
+          count: picked.missingCount,
+          excludeTitles,
+          focusPoints: focusPoints || state.progress.focusPoints,
+          compactProfile: compactProfile || state.progress.compactProfile
+        });
+
+        if (generated.length > 0) {
+          if (global.JarvisSync && global.JarvisSync.isSignedIn() && typeof global.JarvisSync.appendSharedCatalog === 'function') {
+            await global.JarvisSync.appendSharedCatalog(lvl, generated);
+          } else {
+            Suggestions.saveLocalCatalog(lvl, generated);
+          }
+          nextActive = nextActive.concat(generated).slice(0, 5);
+          refreshUsageUI();
+          pushUsageToCloud(false);
+        }
+      } catch (err) {
+        console.warn('Suggestion generation fallback:', err);
+      }
+    }
+
+    // Fallback cycle if still short (e.g. offline without API key)
+    if (nextActive.length < 5) {
+      nextActive = Suggestions.fillFallbackCycle({
+        level: lvl,
+        currentActive: nextActive,
+        catalogItems: catalog,
+        replaceIds: idsToReplace,
+        targetCount: 5
+      });
+    }
+
+    state.progress = Memory.saveProgress({
+      ...state.progress,
+      activeSuggestions: nextActive,
+      completedSuggestionIds: completedIds
+    });
+    renderSuggestionsUI();
+    pushMemoryToCloud();
+  }
+
+  function handleSuggestionClick(suggestionId, mode) {
+    const items = Array.isArray(state.progress.activeSuggestions) ? state.progress.activeSuggestions : [];
+    const sugg = items.find((item) => item.id === suggestionId);
+    if (!sugg) return;
+
+    if (!state.session.clickedSuggestionIds.includes(sugg.id)) {
+      state.session.clickedSuggestionIds.push(sugg.id);
+    }
+    renderSuggestionsUI();
+
+    if (mode === 'eco') {
+      sendEcoMessage(sugg.promptInstruction);
+      return;
+    }
+
+    if (mode === 'live') {
+      if (state.liveClient && state.liveClient.connected) {
+        finalizeLiveDraft();
+        pushTranscriptTurn('user', sugg.promptInstruction, 'live');
+        renderLiveTranscript();
+        state.liveClient.sendTextTurn(sugg.promptInstruction);
+        showToast(`Thème injecté : ${sugg.titleFr}`, 'success');
+      } else {
+        toggleLiveSession({ initialPrompt: sugg.promptInstruction });
+      }
+    }
+  }
+
+  async function handleRefreshSuggestionsClick(btnEl) {
+    if (!btnEl || btnEl.disabled) return;
+    const originalHtml = btnEl.innerHTML;
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Chargement…';
+    try {
+      const currentIds = (state.progress.activeSuggestions || []).map((s) => s.id);
+      await replaceSuggestions({
+        replaceIds: currentIds,
+        markCompleted: false
+      });
+    } finally {
+      btnEl.innerHTML = originalHtml;
+      btnEl.disabled = false;
+    }
+  }
+
+  async function setStudentLevel(newLevel) {
+    const lvl = Memory.normalizeLevel(newLevel);
+    const prev = Memory.normalizeLevel(state.settings.level);
+    state.settings = Memory.saveSettings({ level: lvl });
+    refreshHeaderAndBanner();
+    renderDashboard();
+    pushProfileToCloud();
+    if (prev !== lvl) {
+      await ensureSuggestionsForLevel(lvl, { forceLevelReset: true, syncCloud: true });
+    } else {
+      renderSuggestionsUI();
+    }
   }
 
   /* -------------------------------------------------------------------------- */
@@ -1364,7 +1604,8 @@
 
   function renderDashboard() {
     const p = state.progress;
-    const lvl = Memory.LEVEL_LABELS[state.settings.level] || Memory.LEVEL_LABELS.debutant;
+    const lvlCode = Memory.normalizeLevel(state.settings.level);
+    const lvl = Memory.LEVEL_LABELS[lvlCode] || Memory.LEVEL_LABELS.A0;
 
     dom['kpi-total-time'].textContent = formatTotalTimeLabel(p.totalSeconds);
     dom['kpi-sessions-count'].textContent = String(p.sessions.length);
@@ -1715,6 +1956,7 @@
       dom['btn-auth-login'].classList.remove('hidden');
       dom['auth-user-box'].classList.add('hidden');
     }
+    refreshHeaderAndBanner();
   }
 
   function updateSyncStatusUI(status) {
@@ -1743,13 +1985,14 @@
       onSyncStatusChange: (status) => {
         updateSyncStatusUI(status);
       },
-      onCloudLoaded: ({ settings, progress }) => {
+      onCloudLoaded: async ({ settings, progress }) => {
         state.settings = settings || Memory.loadSettings();
         state.progress = progress || Memory.loadProgress();
         refreshHeaderAndBanner();
         updateEcoToolbarUI();
         refreshUsageUI();
         renderDashboard();
+        await ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
         showToast('☁️ Données synchronisées depuis le cloud / クラウドから同期しました', 'success');
       }
     });
@@ -1779,7 +2022,7 @@
       dom['setting-sync-api-key'].checked = s.syncApiKey !== false;
     }
     dom['setting-student-name'].value = s.studentName || '';
-    dom['setting-level'].value = s.level || 'debutant';
+    dom['setting-level'].value = Memory.normalizeLevel(s.level);
     dom['setting-voice'].value = s.voice || 'Aoede';
     dom['setting-eco-tts-engine'].value = s.ecoTtsEngine || 'gemini-3.8-flash-lite-tts';
     dom['setting-browser-voice-fr'].value = s.browserVoiceFr || '';
@@ -1797,9 +2040,10 @@
     dom['modal-settings'].classList.add('hidden');
   }
 
-  function handleSettingsSubmit(event) {
+  async function handleSettingsSubmit(event) {
     event.preventDefault();
     const prevEngine = state.settings.ecoTtsEngine;
+    const prevLevel = Memory.normalizeLevel(state.settings.level);
     const parsedCredit = parseFloat(dom['setting-credit-usd'].value);
     const parsedRate = parseFloat(dom['setting-usd-eur'].value);
     state.settings = Memory.saveSettings({
@@ -1825,6 +2069,9 @@
     updateEcoToolbarUI();
     refreshUsageUI();
     renderDashboard();
+    if (prevLevel !== state.settings.level) {
+      await ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: true, syncCloud: true });
+    }
     pushProfileToCloud();
     showToast('Paramètres enregistrés dans votre navigateur. / 設定を保存しました。', 'success');
   }
@@ -1866,6 +2113,7 @@
         updateEcoToolbarUI();
         refreshUsageUI();
         renderDashboard();
+        ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
         pushAllToCloud();
         showToast('Progression importée avec succès ! / インポート完了しました。', 'success');
       } catch (err) {
@@ -1880,15 +2128,6 @@
   /* -------------------------------------------------------------------------- */
   /* Event Wiring                                                               */
   /* -------------------------------------------------------------------------- */
-
-  function bindStarterChips() {
-    if (!dom['eco-starter-chips']) return;
-    dom['eco-starter-chips'].querySelectorAll('[data-prompt]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        sendEcoMessage(btn.getAttribute('data-prompt'));
-      });
-    });
-  }
 
   function bindEvents() {
     // Tabs
@@ -1922,10 +2161,17 @@
     });
 
     // Live Mode
-    dom['btn-live-toggle'].addEventListener('click', toggleLiveSession);
+    dom['btn-live-toggle'].addEventListener('click', () => toggleLiveSession());
     dom['btn-live-mute'].addEventListener('click', toggleLiveMute);
     dom['btn-live-finish'].addEventListener('click', () => handleFinishAndSaveSession('live'));
     dom['live-text-form'].addEventListener('submit', handleLiveTextSubmit);
+    dom['live-suggestions-list'].addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-suggestion-id]');
+      if (btn) handleSuggestionClick(btn.getAttribute('data-suggestion-id'), 'live');
+    });
+    dom['btn-live-refresh-suggestions'].addEventListener('click', () => {
+      handleRefreshSuggestionsClick(dom['btn-live-refresh-suggestions']);
+    });
 
     // Eco Mode
     dom['btn-eco-lang-fr'].addEventListener('click', () => {
@@ -2014,7 +2260,13 @@
       }
     });
 
-    bindStarterChips();
+    dom['eco-suggestions-list'].addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-suggestion-id]');
+      if (btn) handleSuggestionClick(btn.getAttribute('data-suggestion-id'), 'eco');
+    });
+    dom['btn-eco-refresh-suggestions'].addEventListener('click', () => {
+      handleRefreshSuggestionsClick(dom['btn-eco-refresh-suggestions']);
+    });
 
     // Dashboard interactions
     dom['btn-toggle-compact-profile'].addEventListener('click', () => {
@@ -2113,10 +2365,12 @@
     updateTimersUI();
     updateFinishButtonsState();
     renderDashboard();
+    ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
     bindEvents();
 
     attachCloudSync();
     global.addEventListener('jarvis-sync-ready', attachCloudSync);
+    global.JarvisApp = { setStudentLevel };
 
     if (global.speechSynthesis && typeof global.speechSynthesis.getVoices === 'function') {
       global.speechSynthesis.getVoices();

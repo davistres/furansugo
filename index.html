@@ -20,9 +20,9 @@
       </div>
 
       <div class="header-actions">
-        <div class="student-pill" id="header-student-pill" title="Profil actif / 学習者プロフィール">
+        <div class="student-pill" id="header-student-pill" title="Niveau actif / 学習レベル">
           <span class="dot"></span>
-          <span id="header-student-label">Invité · Débutant (初級)</span>
+          <span id="header-student-label">A0 (入門)</span>
         </div>
         <button type="button" class="usage-pill" id="btn-usage-badge" title="Consommation & coût estimé / 利用状況・推定コスト">
           <span id="header-usage-text">💶 0,00 €</span>
@@ -33,18 +33,18 @@
         </button>
         <div class="auth-user-box hidden" id="auth-user-box">
           <span class="sync-badge" id="sync-status-badge" title="État de synchronisation cloud / クラウド同期状態">☁️ Synchronisé</span>
-          <img id="auth-user-avatar" class="auth-avatar hidden" alt="" referrerpolicy="no-referrer">
-          <span class="auth-name" id="auth-user-name"></span>
+          <div class="auth-identity">
+            <img id="auth-user-avatar" class="auth-avatar hidden" alt="" referrerpolicy="no-referrer">
+            <span class="auth-name" id="auth-user-name"></span>
+          </div>
           <button type="button" class="btn btn-small btn-secondary" id="btn-auth-logout" title="Déconnexion / ログアウト">
-            Déconnexion / ログアウト
+            <span class="logout-fr">Déconnexion</span>
+            <span class="logout-ja">ログアウト</span>
           </button>
         </div>
-        <button type="button" class="btn btn-icon" id="btn-open-settings" aria-label="Paramètres / 設定">
+        <button type="button" class="btn btn-small btn-secondary btn-settings" id="btn-open-settings" aria-label="Paramètres / 設定" title="Paramètres / 設定">
           <span aria-hidden="true">⚙️</span>
-          <span class="btn-bilingual">
-            <span class="fr">Paramètres</span>
-            <span class="ja">設定</span>
-          </span>
+          <span class="settings-label">Paramètres</span>
         </button>
       </div>
     </header>
@@ -146,6 +146,21 @@
           </div>
         </div>
 
+        <!-- 5 Smart Persistent Suggestions (Live) -->
+        <div class="suggestions-box" id="live-suggestions-box">
+          <div class="suggestions-header">
+            <div class="suggestions-title">
+              <span>✨ Idées de cours</span>
+              <span class="badge" id="live-suggestions-level">A0</span>
+              <span class="ja-sub">おすすめテーマ</span>
+            </div>
+            <button type="button" class="btn btn-small btn-secondary" id="btn-live-refresh-suggestions">
+              🔄 Autres idées <span class="ja-inline">他のテーマ</span>
+            </button>
+          </div>
+          <div class="suggestions-grid" id="live-suggestions-list"></div>
+        </div>
+
         <!-- Live Subtitles & Quick Text Turn -->
         <div class="live-transcript-card">
           <div class="card-header">
@@ -219,24 +234,28 @@
         </div>
 
         <div class="eco-chat-container">
+          <!-- 5 Smart Persistent Suggestions (Eco) -->
+          <div class="suggestions-box suggestions-box-eco" id="eco-suggestions-box">
+            <div class="suggestions-header">
+              <div class="suggestions-title">
+                <span>✨ Idées de cours</span>
+                <span class="badge" id="eco-suggestions-level">A0</span>
+                <span class="ja-sub">おすすめテーマ</span>
+              </div>
+              <button type="button" class="btn btn-small btn-secondary" id="btn-eco-refresh-suggestions">
+                🔄 Autres idées <span class="ja-inline">他のテーマ</span>
+              </button>
+            </div>
+            <div class="suggestions-grid" id="eco-suggestions-list"></div>
+          </div>
+
           <div class="eco-messages" id="eco-messages">
             <div class="eco-welcome">
               <h3>Bienvenue dans le Mode Économique 💬</h3>
               <p>
-                Pratiquez librement pendant des heures grâce au texte et à la voix du navigateur, tout en gardant la même mémoire à long terme que Jarvis Live.<br>
-                <span class="ja-muted">ブラウザの音声機能とテキストAPIを使うため、時間を気にせず何度でも練習できます。学習記憶はLiveモードと共有されます。</span>
+                Pratiquez librement pendant des heures avec la voix naturelle <strong>Jarvis (Gemini TTS)</strong> ou la <strong>voix du navigateur (0 €)</strong>, tout en gardant la même mémoire à long terme que Jarvis Live.<br>
+                <span class="ja-muted">自然なJarvis音声（Gemini TTS）またはブラウザ音声（無料）を使って、時間を気にせず何度でも練習できます。学習記憶はLiveモードと共有されます。</span>
               </p>
-              <div class="starter-chips" id="eco-starter-chips">
-                <button type="button" class="chip-btn" data-prompt="Bonjour Jarvis ! Je veux réviser les salutations et me présenter en français.">
-                  👋 Se présenter / 自己紹介を練習
-                </button>
-                <button type="button" class="chip-btn" data-prompt="Comment bien prononcer le « u » et le « ou » en français ? Explique-moi en japonais avec des exemples.">
-                  👄 Son u / ou / 「u」と「ou」の発音
-                </button>
-                <button type="button" class="chip-btn" data-prompt="Faisons un petit jeu de rôle : je commande un café et un croissant à Paris.">
-                  🥐 Café à Paris / パリのカフェ注文
-                </button>
-              </div>
             </div>
           </div>
 
@@ -275,7 +294,7 @@
           </div>
           <div class="kpi-card">
             <span class="kpi-label">Niveau actuel <span class="ja-sub">現在のレベル</span></span>
-            <strong class="kpi-value" id="kpi-level">Débutant (初級)</strong>
+            <strong class="kpi-value" id="kpi-level">A0 · Grand débutant (入門)</strong>
           </div>
         </div>
 
@@ -386,12 +405,15 @@
 
           <div class="form-group">
             <label for="setting-level">
-              Niveau de français <span class="ja-sub">フランス語レベル</span>
+              Niveau CECRL <span class="ja-sub">フランス語レベル</span>
             </label>
             <select id="setting-level">
-              <option value="debutant">Débutant / 初級</option>
-              <option value="intermediaire">Intermédiaire / 中級</option>
-              <option value="avance">Avancé / 上級</option>
+              <option value="A0">A0 · Grand débutant / 入門</option>
+              <option value="A1">A1 · Débutant / 初級</option>
+              <option value="A2">A2 · Élémentaire / 初中級</option>
+              <option value="B1">B1 · Intermédiaire / 中級</option>
+              <option value="B2">B2 · Avancé / 中上級</option>
+              <option value="C1">C1 · Autonome / 上級</option>
             </select>
           </div>
         </div>
@@ -546,6 +568,7 @@
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <script src="./usage.js"></script>
+  <script src="./suggestions.js"></script>
   <script src="./memory.js"></script>
   <script src="./live-client.js"></script>
   <script src="./app.js"></script>
