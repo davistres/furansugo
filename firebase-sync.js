@@ -68,6 +68,10 @@ function getSharedCatalogRef(level) {
   return doc(db, 'shared_catalog', `suggestions_${level}`);
 }
 
+function getPlacementTestsRef() {
+  return doc(db, 'shared_catalog', 'placement_tests');
+}
+
 function buildProfilePayload(settings) {
   const s = settings || {};
   const includeKey = s.syncApiKey !== false;
@@ -100,6 +104,8 @@ function hasMeaningfulProgress(progress) {
     (Array.isArray(progress.focusPoints) && progress.focusPoints.length > 0) ||
     (Array.isArray(progress.activeSuggestions) && progress.activeSuggestions.length > 0) ||
     (Array.isArray(progress.completedSuggestionIds) && progress.completedSuggestionIds.length > 0) ||
+    Boolean(progress.placementTestDone) ||
+    (Array.isArray(progress.placementHistory) && progress.placementHistory.length > 0) ||
     (progress.compactProfile && progress.compactProfile.trim())
   );
 }
@@ -163,6 +169,7 @@ async function hydrateOrSeedFromCloud(user) {
       ]);
       try {
         await JarvisSync.loadSharedCatalog(localSettings.level || 'A0');
+        await JarvisSync.loadPlacementScenarios();
       } catch (_) {}
       setSyncStatus('synced');
       return;
@@ -200,9 +207,10 @@ async function hydrateOrSeedFromCloud(user) {
       await writeUsage(user.uid, localUsage);
     }
 
-    // Also warm/seed shared_catalog for the user's current CECRL level
+    // Also warm/seed shared_catalog for the user's current CECRL level & placement scenarios
     try {
       await JarvisSync.loadSharedCatalog(updatedSettings.level || 'A0');
+      await JarvisSync.loadPlacementScenarios();
     } catch (_) {}
 
     setSyncStatus('synced');
@@ -468,6 +476,34 @@ const JarvisSync = {
     } catch (err) {
       console.warn('appendSharedCatalog error:', err);
       return localMerged;
+    }
+  },
+
+  async loadPlacementScenarios() {
+    const Placement = window.JarvisPlacement;
+    const localFallback = Placement ? Placement.getLocalScenarios() : [];
+    if (!this.isSignedIn() || !Placement) {
+      return localFallback;
+    }
+
+    try {
+      const ref = getPlacementTestsRef();
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        const base = Placement.getBaseScenarios();
+        await setDoc(ref, sanitizeForFirestore({
+          scenarios: base,
+          updatedAt: new Date().toISOString()
+        }));
+        return Placement.saveLocalScenarios(base);
+      }
+
+      const data = snap.data() || {};
+      const cloudScenarios = Array.isArray(data.scenarios) ? data.scenarios : [];
+      return Placement.saveLocalScenarios(cloudScenarios);
+    } catch (err) {
+      console.warn('loadPlacementScenarios error:', err);
+      return localFallback;
     }
   }
 };

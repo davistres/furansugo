@@ -10,6 +10,7 @@
   const LiveClient = global.JarvisLiveClient;
   const Usage = global.JarvisUsage;
   const Suggestions = global.JarvisSuggestions;
+  const Placement = global.JarvisPlacement;
 
   const state = {
     settings: Memory.loadSettings(),
@@ -49,6 +50,14 @@
       transcript: [], // { role: 'user'|'model', text, mode, timestamp }
       clickedSuggestionIds: []
     },
+    placement: {
+      active: false,
+      mode: null, // 'live' | 'eco'
+      scenario: null,
+      transcript: [],
+      bannerDismissed: false,
+      pendingAnalysis: null
+    },
     pendingSummary: null
   };
 
@@ -60,6 +69,10 @@
       'btn-auth-login', 'auth-user-box', 'sync-status-badge', 'auth-user-avatar', 'auth-user-name', 'btn-auth-logout',
       'btn-open-settings',
       'env-banner', 'env-banner-text', 'btn-banner-settings',
+      'placement-banner', 'placement-banner-title', 'placement-banner-sub',
+      'btn-placement-start-live', 'btn-placement-start-eco', 'btn-placement-dismiss',
+      'placement-active-banner', 'placement-active-scenario', 'placement-turn-badge',
+      'btn-placement-finish', 'btn-placement-cancel',
       'tab-live', 'tab-eco', 'tab-progress',
       'panel-live', 'panel-eco', 'panel-progress',
       'live-status-chip', 'live-status-text', 'live-timer',
@@ -78,16 +91,19 @@
       'kpi-total-time', 'kpi-sessions-count', 'kpi-vocab-count', 'kpi-level',
       'next-suggestion-text', 'btn-toggle-compact-profile', 'compact-profile-box',
       'vocab-search', 'vocab-list', 'focus-list',
+      'progress-placement-card', 'progress-placement-actions', 'progress-placement-body',
       'progress-usage-card', 'btn-progress-open-billing', 'progress-usage-body',
       'sessions-list',
       'modal-settings', 'btn-close-settings', 'btn-cancel-settings', 'settings-form',
       'setting-api-key', 'setting-sync-api-key', 'btn-toggle-key-vis', 'setting-student-name', 'setting-level',
+      'settings-placement-status', 'settings-placement-actions',
       'setting-voice', 'setting-eco-tts-engine', 'setting-browser-voice-fr', 'setting-browser-voice-ja',
       'setting-live-model', 'setting-text-model',
       'setting-billing-mode', 'billing-paid-fields', 'setting-credit-usd', 'setting-usd-eur',
       'btn-reset-monthly-usage',
       'btn-export-json', 'btn-import-json', 'input-import-file',
       'modal-summary', 'btn-close-summary', 'summary-modal-body',
+      'modal-placement-result', 'btn-close-placement-result', 'placement-result-body',
       'modal-usage', 'btn-close-usage', 'usage-modal-body', 'btn-usage-open-settings', 'btn-usage-close-ok',
       'toast-container'
     ];
@@ -236,14 +252,24 @@
   function updateFinishButtonsState() {
     const hasTurns = state.session.transcript.length > 0;
     const isLiveActive = state.liveState === 'listening' || state.liveState === 'speaking' || state.liveState === 'connecting';
-    dom['btn-live-finish'].disabled = !hasTurns && !isLiveActive;
-    dom['btn-eco-finish'].disabled = !hasTurns;
+    const inPlacement = Boolean(state.placement.active);
+    dom['btn-live-finish'].disabled = inPlacement || (!hasTurns && !isLiveActive);
+    dom['btn-eco-finish'].disabled = inPlacement || !hasTurns;
     dom['live-turn-count'].textContent = `${state.session.transcript.length} échanges`;
+    if (dom['placement-turn-badge']) {
+      dom['placement-turn-badge'].textContent = `${state.placement.transcript.length} échanges`;
+    }
+    if (dom['btn-placement-finish']) {
+      dom['btn-placement-finish'].disabled = !inPlacement || state.placement.transcript.length === 0;
+    }
   }
 
   function pushTranscriptTurn(role, text, mode) {
     const clean = String(text || '').trim();
     if (!clean) return;
+    if (state.placement.active) {
+      state.placement.transcript.push({ role, text: clean });
+    }
     state.session.transcript.push({
       role,
       text: clean,
@@ -358,6 +384,9 @@
     const initialPrompt = startOptions && typeof startOptions.initialPrompt === 'string'
       ? startOptions.initialPrompt.trim()
       : '';
+    const customSystemInstruction = startOptions && typeof startOptions.customSystemInstruction === 'string'
+      ? startOptions.customSystemInstruction
+      : '';
 
     if (state.liveClient && (state.liveState === 'listening' || state.liveState === 'speaking' || state.liveState === 'connecting')) {
       finalizeLiveDraft();
@@ -461,7 +490,7 @@
     });
 
     try {
-      const systemInstruction = Memory.buildSystemPrompt(state.settings, state.progress, 'live');
+      const systemInstruction = customSystemInstruction || Memory.buildSystemPrompt(state.settings, state.progress, 'live');
       await state.liveClient.connect({
         apiKey: state.settings.apiKey,
         model: state.settings.liveModel || 'gemini-4-live',
@@ -470,8 +499,10 @@
         sendInitialGreeting: !initialPrompt && state.session.transcript.length === 0
       });
       if (initialPrompt) {
-        pushTranscriptTurn('user', initialPrompt, 'live');
-        renderLiveTranscript();
+        if (!state.placement.active) {
+          pushTranscriptTurn('user', initialPrompt, 'live');
+          renderLiveTranscript();
+        }
         state.liveClient.sendTextTurn(initialPrompt);
       }
       showToast('Jarvis Live connecté ! Parlez quand vous voulez.', 'success');
@@ -978,12 +1009,15 @@
 
   function renderEcoMessages() {
     const container = dom['eco-messages'];
-    if (state.eco.history.length === 0) {
-      dom['eco-starter-chips']?.closest('.eco-welcome')?.classList.remove('hidden');
+    const visibleMessages = state.eco.history
+      .map((msg, idx) => ({ msg, idx }))
+      .filter((entry) => !entry.msg.hidden);
+
+    if (visibleMessages.length === 0) {
       return;
     }
 
-    const html = state.eco.history.map((msg, idx) => {
+    const html = visibleMessages.map(({ msg, idx }) => {
       const isModel = msg.role === 'model';
       const sender = isModel ? 'Jarvis' : (state.settings.studentName || 'Vous / あなた');
       const actionsHtml = isModel
@@ -1011,7 +1045,9 @@
     container.scrollTop = container.scrollHeight;
   }
 
-  async function sendEcoMessage(rawText) {
+  async function sendEcoMessage(rawText, options) {
+    const opts = options || {};
+    const isKickoff = Boolean(opts.hiddenUser);
     const text = String(rawText || '').trim();
     if (!text || state.eco.sending) return;
 
@@ -1024,10 +1060,14 @@
     startSessionTimer('eco');
     state.eco.sending = true;
     dom['btn-eco-send'].disabled = true;
-    dom['eco-input'].value = '';
+    if (!isKickoff) {
+      dom['eco-input'].value = '';
+    }
 
-    state.eco.history.push({ role: 'user', text });
-    pushTranscriptTurn('user', text, 'eco');
+    state.eco.history.push({ role: 'user', text, hidden: isKickoff });
+    if (!isKickoff) {
+      pushTranscriptTurn('user', text, 'eco');
+    }
     renderEcoMessages();
 
     // Add temporary typing indicator
@@ -1042,7 +1082,9 @@
     try {
       const model = state.settings.textModel || 'gemini-4-hydrogen';
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(state.settings.apiKey)}`;
-      const systemInstruction = Memory.buildSystemPrompt(state.settings, state.progress, 'eco');
+      const systemInstruction = state.placement.active && Placement
+        ? Placement.buildPlacementSystemPrompt(state.settings, state.placement.scenario, 'eco')
+        : Memory.buildSystemPrompt(state.settings, state.progress, 'eco');
 
       const contents = state.eco.history.map((m) => ({
         role: m.role === 'model' ? 'model' : 'user',
@@ -1626,8 +1668,403 @@
 
     renderVocabularyList();
     renderFocusList();
+    refreshPlacementUI();
     refreshUsageUI();
     renderSessionsList();
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Adaptive Placement Test (5 Shared Scenarios + 30-Day Cooldown)             */
+  /* -------------------------------------------------------------------------- */
+
+  function buildPlacementActionButtonsHtml(elig, compact) {
+    if (!elig) return '';
+    if (!elig.canTake) {
+      const dayLabel = elig.daysRemaining <= 1 ? '1 jour' : `${elig.daysRemaining} jours`;
+      return `
+        <button type="button" class="btn btn-small btn-secondary" disabled>
+          ⏳ Prochain test disponible dans ${dayLabel} / あと${elig.daysRemaining}日で再受験可能
+        </button>`;
+    }
+
+    const labelLive = compact ? '🎙️ Test oral (Live)' : '🎙️ Passer le test oral (Live)';
+    const labelEco = compact ? '💬 Test Mode Éco' : '💬 Passer le test (Mode Éco)';
+    return `
+      <button type="button" class="btn btn-small btn-primary" data-placement-launch="live">
+        ${labelLive}
+      </button>
+      <button type="button" class="btn btn-small btn-secondary" data-placement-launch="eco">
+        ${labelEco}
+      </button>`;
+  }
+
+  function renderPlacementDashboardBody(elig) {
+    if (!dom['progress-placement-body']) return;
+    const rep = state.progress.latestPlacementReport;
+    const history = Array.isArray(state.progress.placementHistory) ? state.progress.placementHistory : [];
+
+    let reportHtml = '';
+    if (rep) {
+      const lvl = Memory.LEVEL_LABELS[Memory.normalizeLevel(rep.cefrLevel)] || Memory.LEVEL_LABELS.A0;
+      const strengthsHtml = Array.isArray(rep.strengths) && rep.strengths.length > 0
+        ? `<div class="placement-subbox"><h4>Points forts / 良い点</h4><ul>${rep.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
+        : '';
+      const prioritiesHtml = Array.isArray(rep.priorities) && rep.priorities.length > 0
+        ? `<div class="placement-subbox"><h4>Besoins prioritaires / 優先課題</h4><ul>${rep.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
+        : '';
+      const planHtml = Array.isArray(rep.learningPlan) && rep.learningPlan.length > 0
+        ? `
+          <div class="form-group" style="margin-bottom:10px;">
+            <strong>Feuille de route sur mesure / あなた専用の学習プラン</strong>
+            <ul class="placement-plan-list">
+              ${rep.learningPlan.map((st) => `
+                <li class="placement-plan-step">
+                  <strong>${st.step}. ${escapeHtml(st.titleFr)}</strong>
+                  ${st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : ''}
+                  ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
+                </li>`).join('')}
+            </ul>
+          </div>`
+        : '';
+
+      reportHtml = `
+        <div class="placement-level-hero">
+          <span class="placement-cefr-badge">${escapeHtml(lvl.shortFr)}</span>
+          <div>
+            <strong>${escapeHtml(lvl.fr)} (${escapeHtml(lvl.ja)})</strong>
+            <div class="ja-muted">${escapeHtml(rep.scenarioTitleFr || '')}</div>
+          </div>
+        </div>
+        <p style="margin:0 0 4px;">${escapeHtml(rep.summaryFr)}</p>
+        ${rep.summaryJa ? `<p class="ja-muted" style="margin:0 0 12px;">${escapeHtml(rep.summaryJa)}</p>` : ''}
+        ${(strengthsHtml || prioritiesHtml) ? `<div class="placement-cols">${strengthsHtml}${prioritiesHtml}</div>` : ''}
+        ${planHtml}`;
+    } else {
+      reportHtml = `
+        <p style="margin:0; color:var(--text-secondary);">
+          Vous n’avez pas encore passé le test de niveau initial (niveau actuel par défaut : <strong>${escapeHtml(Memory.normalizeLevel(state.settings.level))}</strong>). Passez-le en 3 minutes pour obtenir votre bilan CECRL et un plan sur mesure !<br>
+          <span class="ja-muted">まだレベル診断を受けていません（現在の初期設定：${escapeHtml(Memory.normalizeLevel(state.settings.level))}）。約3分の会話でCECRLレベルと専用プランを作成できます。</span>
+        </p>`;
+    }
+
+    let historyHtml = '';
+    if (history.length > 0) {
+      historyHtml = `
+        <div style="margin-top:12px;">
+          <strong style="font-size:0.86rem;">Historique des tests de niveau / 診断履歴</strong>
+          <div class="placement-history-list">
+            ${history.map((h) => {
+              const d = h.date ? new Date(h.date).toLocaleDateString('fr-FR') : '';
+              return `
+                <div class="placement-history-item">
+                  <div>
+                    <span class="badge tag-live">${escapeHtml(h.cefrLevel)}</span>
+                    <strong style="margin-left:6px;">${escapeHtml(d)}</strong>
+                    <span class="ja-muted" style="margin-left:6px;">${escapeHtml(h.scenarioTitleFr || '')}</span>
+                  </div>
+                  <span class="tag ${h.mode === 'live' ? 'tag-live' : 'tag-eco'}">${h.mode === 'live' ? 'Live' : 'Éco'}</span>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+    } else if (elig && !elig.canTake) {
+      historyHtml = '';
+    }
+
+    dom['progress-placement-body'].innerHTML = reportHtml + historyHtml;
+  }
+
+  function refreshPlacementUI() {
+    if (!Placement) return;
+    const elig = Placement.getEligibility(state.progress);
+
+    // 1. Non-blocking invitation banner (Case A: never taken, Case B: 30+ days)
+    if (dom['placement-banner']) {
+      const shouldShow = !state.placement.active && !state.placement.bannerDismissed && elig.showBanner;
+      dom['placement-banner'].classList.toggle('hidden', !shouldShow);
+      if (shouldShow) {
+        if (elig.status === 'due_retake') {
+          dom['placement-banner-title'].textContent =
+            '🎉 1 mois s’est écoulé ! Repassez le test pour mesurer vos progrès / 1ヶ月経ちました！レベル診断で成長を確認しましょう';
+          dom['placement-banner-sub'].textContent =
+            'Voyez tout ce que vous avez acquis depuis votre dernier test avec Jarvis. / 前回の診断からの成長をJarvisと一緒に確認しましょう。';
+        } else {
+          dom['placement-banner-title'].textContent =
+            '🎯 Évaluez votre niveau de français avec Jarvis (3 min) / フランス語レベル診断テスト';
+          dom['placement-banner-sub'].textContent =
+            'Un court échange guidé et bienveillant en japonais/français pour créer votre programme sur mesure. / 緊張せずに5〜6回のやり取りであなた専用の学習プランを作ります。';
+        }
+      }
+    }
+
+    // 2. Active diagnostic banner + hiding regular suggestions during the test
+    if (dom['placement-active-banner']) {
+      dom['placement-active-banner'].classList.toggle('hidden', !state.placement.active);
+      if (state.placement.active && state.placement.scenario) {
+        dom['placement-active-scenario'].textContent =
+          `Scénario ${state.placement.scenario.number} : ${state.placement.scenario.titleFr}`;
+      }
+    }
+    if (dom['live-suggestions-box']) {
+      dom['live-suggestions-box'].classList.toggle('hidden', state.placement.active);
+    }
+    if (dom['eco-suggestions-box']) {
+      dom['eco-suggestions-box'].classList.toggle('hidden', state.placement.active);
+    }
+
+    // 3. Dashboard & Settings placement buttons / 30-day cooldown
+    const dashActionsHtml = buildPlacementActionButtonsHtml(elig, false);
+    if (dom['progress-placement-actions']) {
+      dom['progress-placement-actions'].innerHTML = dashActionsHtml;
+    }
+    if (dom['settings-placement-actions']) {
+      dom['settings-placement-actions'].innerHTML = buildPlacementActionButtonsHtml(elig, true);
+    }
+    if (dom['settings-placement-status']) {
+      if (elig.canTake) {
+        dom['settings-placement-status'].textContent = elig.status === 'due_retake'
+          ? 'Disponible pour réévaluation (30 jours écoulés) / 再診断が可能です'
+          : 'Non encore effectué / 未受験';
+      } else {
+        const dayLabel = elig.daysRemaining <= 1 ? '1 jour' : `${elig.daysRemaining} jours`;
+        dom['settings-placement-status'].textContent =
+          `Dernier test récent — prochain disponible dans ${dayLabel} / あと${elig.daysRemaining}日で再受験可能`;
+      }
+    }
+
+    renderPlacementDashboardBody(elig);
+    updateFinishButtonsState();
+  }
+
+  async function startPlacementTest(mode) {
+    if (!Placement) return;
+    const elig = Placement.getEligibility(state.progress);
+    if (!elig.canTake) {
+      showToast(`Prochain test disponible dans ${elig.daysRemaining} jours.`, 'error');
+      return;
+    }
+    if (!state.settings.apiKey) {
+      showToast('Veuillez d’abord saisir votre clé API Google Gemini dans les Paramètres.', 'error');
+      openSettingsModal();
+      return;
+    }
+
+    // Cleanly stop any current session/audio before starting placement diagnostic
+    if (state.liveClient && (state.liveState === 'listening' || state.liveState === 'speaking' || state.liveState === 'connecting')) {
+      state.liveClient.disconnect({ silent: true });
+      updateLiveUI('idle');
+    }
+    if (state.eco.listening) {
+      stopEcoRecognition();
+    }
+    stopAllTtsPlayback();
+    closeSettingsModal();
+    resetSessionState();
+
+    let scenarios = Placement.getLocalScenarios();
+    if (global.JarvisSync && global.JarvisSync.isSignedIn() && typeof global.JarvisSync.loadPlacementScenarios === 'function') {
+      scenarios = await global.JarvisSync.loadPlacementScenarios();
+    }
+    const scenario = Placement.pickScenario(scenarios, state.progress.placementHistory);
+
+    state.placement.active = true;
+    state.placement.mode = mode === 'live' ? 'live' : 'eco';
+    state.placement.scenario = scenario;
+    state.placement.transcript = [];
+    state.placement.pendingAnalysis = null;
+
+    switchTab(state.placement.mode);
+    refreshPlacementUI();
+
+    if (state.placement.mode === 'live') {
+      const prompt = Placement.buildPlacementSystemPrompt(state.settings, scenario, 'live');
+      await toggleLiveSession({
+        customSystemInstruction: prompt,
+        initialPrompt: 'Bonjour Jarvis ! Commençons le test de niveau.'
+      });
+    } else {
+      dom['eco-messages'].innerHTML = `
+        <div class="eco-welcome">
+          <h3>🎯 Test de niveau en cours / レベル診断中</h3>
+          <p>
+            <strong>Scénario ${scenario.number} : ${escapeHtml(scenario.titleFr)}</strong><br>
+            <span class="ja-muted">${escapeHtml(scenario.titleJa)}</span>
+          </p>
+        </div>`;
+      await sendEcoMessage('Bonjour Jarvis ! Je suis prêt(e) pour le test de niveau.', { hiddenUser: true });
+    }
+  }
+
+  function cancelPlacementTest() {
+    if (!state.placement.active) return;
+    if (state.liveClient && state.liveClient.connected) {
+      state.liveClient.disconnect({ silent: true });
+      updateLiveUI('idle');
+    }
+    if (state.eco.listening) {
+      stopEcoRecognition();
+    }
+    stopAllTtsPlayback();
+    state.placement.active = false;
+    state.placement.mode = null;
+    state.placement.scenario = null;
+    state.placement.transcript = [];
+    resetSessionState();
+    renderEcoWelcomeBack();
+    refreshPlacementUI();
+    showToast('Test de niveau annulé.', 'success');
+  }
+
+  async function finishPlacementTest() {
+    if (!state.placement.active) return;
+    if (state.liveClient && state.liveClient.connected) {
+      finalizeLiveDraft();
+      renderLiveTranscript();
+      state.liveClient.disconnect({ silent: true });
+      updateLiveUI('idle');
+    } else {
+      finalizeLiveDraft();
+    }
+    if (state.eco.listening) {
+      stopEcoRecognition();
+    }
+    stopAllTtsPlayback();
+    pauseSessionTimer();
+
+    if (state.placement.transcript.length === 0) {
+      showToast('Répondez au moins à une question avant de terminer le test.', 'error');
+      return;
+    }
+
+    state.placement.pendingAnalysis = {
+      transcript: [...state.placement.transcript],
+      scenario: state.placement.scenario,
+      mode: state.placement.mode
+    };
+
+    await runPlacementAnalysis();
+  }
+
+  async function runPlacementAnalysis() {
+    const pending = state.placement.pendingAnalysis;
+    if (!pending || !Placement) return;
+
+    dom['modal-placement-result'].classList.remove('hidden');
+    dom['placement-result-body'].innerHTML = `
+      <div class="summary-loading">
+        <div class="spinner"></div>
+        <p><strong>Jarvis analyse votre niveau et crée votre plan sur mesure…</strong></p>
+        <p class="ja-muted">レベル診断結果と専用学習プランを作成しています…</p>
+      </div>`;
+
+    try {
+      const report = await Placement.analyzePlacementTest({
+        apiKey: state.settings.apiKey,
+        textModel: state.settings.textModel || 'gemini-4-hydrogen',
+        transcript: pending.transcript,
+        scenario: pending.scenario,
+        settings: state.settings
+      });
+
+      state.progress = Memory.commitPlacementResult({
+        report,
+        scenario: pending.scenario,
+        mode: pending.mode
+      });
+      state.settings = Memory.saveSettings({ level: report.cefrLevel });
+
+      state.placement.active = false;
+      state.placement.mode = null;
+      state.placement.scenario = null;
+      state.placement.transcript = [];
+      state.placement.pendingAnalysis = null;
+
+      resetSessionState();
+      renderEcoWelcomeBack();
+      await ensureSuggestionsForLevel(report.cefrLevel, { forceLevelReset: true, syncCloud: false });
+      refreshHeaderAndBanner();
+      refreshUsageUI();
+      renderDashboard();
+      pushAllToCloud();
+
+      renderPlacementResultModal(report);
+      showToast(`Niveau évalué : ${report.cefrLevel} ! Programme mis à jour.`, 'success');
+    } catch (err) {
+      dom['placement-result-body'].innerHTML = `
+        <div class="form-group">
+          <p style="color: var(--rose); font-weight: 600;">
+            Impossible d’analyser le test : ${escapeHtml(err?.message || 'Erreur inconnue')}
+          </p>
+          <p class="form-help">
+            Vos échanges sont conservés. Vous pouvez réessayer sans rien perdre.<br>
+            <span class="ja-muted">会話データは保持されています。再試行できます。</span>
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-placement-retry-close">Fermer / 閉じる</button>
+          <button type="button" class="btn btn-primary" id="btn-placement-retry">Réessayer / 再試行</button>
+        </div>`;
+
+      document.getElementById('btn-placement-retry')?.addEventListener('click', runPlacementAnalysis);
+      document.getElementById('btn-placement-retry-close')?.addEventListener('click', closePlacementResultModal);
+    }
+  }
+
+  function renderPlacementResultModal(report) {
+    const lvl = Memory.LEVEL_LABELS[Memory.normalizeLevel(report.cefrLevel)] || Memory.LEVEL_LABELS.A0;
+    const strengthsHtml = report.strengths.length > 0
+      ? `<div class="placement-subbox"><h4>Points forts / 良い点</h4><ul>${report.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
+      : '';
+    const prioritiesHtml = report.priorities.length > 0
+      ? `<div class="placement-subbox"><h4>Besoins prioritaires / 優先課題</h4><ul>${report.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
+      : '';
+    const planHtml = report.learningPlan.length > 0
+      ? `
+        <div class="form-group">
+          <strong>Feuille de route personnalisée / 学習ロードマップ</strong>
+          <ul class="placement-plan-list">
+            ${report.learningPlan.map((st) => `
+              <li class="placement-plan-step">
+                <strong>${st.step}. ${escapeHtml(st.titleFr)}</strong>
+                ${st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : ''}
+                ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
+              </li>`).join('')}
+          </ul>
+        </div>`
+      : '';
+
+    dom['placement-result-body'].innerHTML = `
+      <div class="placement-level-hero">
+        <span class="placement-cefr-badge">${escapeHtml(lvl.shortFr)}</span>
+        <div>
+          <strong>Niveau détecté : ${escapeHtml(lvl.fr)} (${escapeHtml(lvl.ja)})</strong>
+          <div class="ja-muted">5 nouvelles suggestions adaptées au niveau ${escapeHtml(lvl.shortFr)} ont été chargées !</div>
+        </div>
+      </div>
+      <div class="form-group">
+        <p style="margin:0 0 4px;">${escapeHtml(report.summaryFr)}</p>
+        ${report.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(report.summaryJa)}</p>` : ''}
+      </div>
+      ${(strengthsHtml || prioritiesHtml) ? `<div class="placement-cols">${strengthsHtml}${prioritiesHtml}</div>` : ''}
+      ${planHtml}
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-placement-result-progress">
+          📊 Ma Progression / 記録を見る
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-placement-result-ok">
+          Commencer à pratiquer / 練習を始める
+        </button>
+      </div>`;
+
+    document.getElementById('btn-placement-result-ok')?.addEventListener('click', closePlacementResultModal);
+    document.getElementById('btn-placement-result-progress')?.addEventListener('click', () => {
+      closePlacementResultModal();
+      switchTab('progress');
+    });
+  }
+
+  function closePlacementResultModal() {
+    dom['modal-placement-result'].classList.add('hidden');
   }
 
   /* -------------------------------------------------------------------------- */
@@ -1992,6 +2429,7 @@
         updateEcoToolbarUI();
         refreshUsageUI();
         renderDashboard();
+        refreshPlacementUI();
         await ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
         showToast('☁️ Données synchronisées depuis le cloud / クラウドから同期しました', 'success');
       }
@@ -2033,6 +2471,7 @@
     dom['setting-credit-usd'].value = typeof s.monthlyCreditUsd === 'number' ? s.monthlyCreditUsd.toFixed(2) : '10.00';
     dom['setting-usd-eur'].value = typeof s.usdToEur === 'number' ? s.usdToEur.toFixed(2) : '0.92';
     toggleBillingPaidFields();
+    refreshPlacementUI();
     dom['modal-settings'].classList.remove('hidden');
   }
 
@@ -2113,6 +2552,7 @@
         updateEcoToolbarUI();
         refreshUsageUI();
         renderDashboard();
+        refreshPlacementUI();
         ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
         pushAllToCloud();
         showToast('Progression importée avec succès ! / インポート完了しました。', 'success');
@@ -2158,6 +2598,26 @@
         await global.JarvisSync.signOutUser();
         showToast('Déconnecté. Le mode local reste actif. / ログアウトしました。', 'success');
       }
+    });
+
+    // Placement test banners, active strip & launch buttons
+    dom['btn-placement-start-live'].addEventListener('click', () => startPlacementTest('live'));
+    dom['btn-placement-start-eco'].addEventListener('click', () => startPlacementTest('eco'));
+    dom['btn-placement-dismiss'].addEventListener('click', () => {
+      state.placement.bannerDismissed = true;
+      refreshPlacementUI();
+    });
+    dom['btn-placement-finish'].addEventListener('click', finishPlacementTest);
+    dom['btn-placement-cancel'].addEventListener('click', cancelPlacementTest);
+
+    [dom['progress-placement-actions'], dom['settings-placement-actions']].forEach((container) => {
+      if (!container) return;
+      container.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-placement-launch]');
+        if (btn) {
+          startPlacementTest(btn.getAttribute('data-placement-launch'));
+        }
+      });
     });
 
     // Live Mode
@@ -2335,11 +2795,12 @@
       openSettingsModal();
     });
 
-    // Summary modal close
+    // Summary & Placement Result modal close
     dom['btn-close-summary'].addEventListener('click', closeSummaryModal);
+    dom['btn-close-placement-result'].addEventListener('click', closePlacementResultModal);
 
     // Close modals on backdrop click
-    [dom['modal-settings'], dom['modal-summary'], dom['modal-usage']].forEach((backdrop) => {
+    [dom['modal-settings'], dom['modal-summary'], dom['modal-usage'], dom['modal-placement-result']].forEach((backdrop) => {
       backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) {
           backdrop.classList.add('hidden');
@@ -2365,6 +2826,7 @@
     updateTimersUI();
     updateFinishButtonsState();
     renderDashboard();
+    refreshPlacementUI();
     ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
     bindEvents();
 

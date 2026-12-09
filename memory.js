@@ -72,7 +72,11 @@
       focusPoints: [],
       compactProfile: '',
       activeSuggestions: [],
-      completedSuggestionIds: []
+      completedSuggestionIds: [],
+      placementTestDone: false,
+      lastPlacementTestDate: null,
+      placementHistory: [],
+      latestPlacementReport: null
     };
   }
 
@@ -134,7 +138,15 @@
       activeSuggestions: Array.isArray(raw.activeSuggestions) ? raw.activeSuggestions : [],
       completedSuggestionIds: Array.isArray(raw.completedSuggestionIds)
         ? Array.from(new Set(raw.completedSuggestionIds.filter((id) => typeof id === 'string' && id.trim())))
-        : []
+        : [],
+      placementTestDone: Boolean(raw.placementTestDone),
+      lastPlacementTestDate: typeof raw.lastPlacementTestDate === 'string' && raw.lastPlacementTestDate.trim()
+        ? raw.lastPlacementTestDate
+        : null,
+      placementHistory: Array.isArray(raw.placementHistory) ? raw.placementHistory : [],
+      latestPlacementReport: raw.latestPlacementReport && typeof raw.latestPlacementReport === 'object'
+        ? raw.latestPlacementReport
+        : null
     };
   }
 
@@ -208,6 +220,20 @@
         ].join('\n');
 
     const memoryLines = [];
+    if (p.latestPlacementReport && typeof p.latestPlacementReport === 'object') {
+      const rep = p.latestPlacementReport;
+      const planText = Array.isArray(rep.learningPlan) && rep.learningPlan.length > 0
+        ? rep.learningPlan.map((st) => `  ${st.step}. ${st.titleFr}${st.goal ? ` — ${st.goal}` : ''}`).join('\n')
+        : '';
+      const prioText = Array.isArray(rep.priorities) && rep.priorities.length > 0
+        ? rep.priorities.join(' | ')
+        : '';
+      memoryLines.push([
+        `Bilan du test de niveau (${rep.cefrLevel || levelCode}) : ${rep.summaryFr || ''}`,
+        prioText ? `Besoins prioritaires détectés : ${prioText}` : '',
+        planText ? `Plan d'apprentissage personnalisé :\n${planText}` : ''
+      ].filter(Boolean).join('\n'));
+    }
     if (p.compactProfile && p.compactProfile.trim()) {
       memoryLines.push(`Profil mémoire compact :\n${p.compactProfile.trim()}`);
     }
@@ -474,6 +500,46 @@
     return { progress: saved, session };
   }
 
+  function commitPlacementResult({ report, scenario, mode }) {
+    const progress = loadProgress();
+    const nowIso = new Date().toISOString();
+    const sc = scenario || {};
+    const cefr = normalizeLevel(report && report.cefrLevel);
+
+    const latestPlacementReport = {
+      date: nowIso,
+      cefrLevel: cefr,
+      scenarioId: sc.id || '',
+      scenarioTitleFr: sc.titleFr || '',
+      scenarioTitleJa: sc.titleJa || '',
+      mode: mode === 'live' ? 'live' : 'eco',
+      summaryFr: (report && report.summaryFr) || '',
+      summaryJa: (report && report.summaryJa) || '',
+      strengths: Array.isArray(report && report.strengths) ? report.strengths : [],
+      priorities: Array.isArray(report && report.priorities) ? report.priorities : [],
+      learningPlan: Array.isArray(report && report.learningPlan) ? report.learningPlan : []
+    };
+
+    const historyEntry = {
+      id: createId('place'),
+      date: nowIso,
+      cefrLevel: cefr,
+      scenarioId: sc.id || '',
+      scenarioTitleFr: sc.titleFr || '',
+      scenarioTitleJa: sc.titleJa || '',
+      mode: mode === 'live' ? 'live' : 'eco',
+      summaryFr: latestPlacementReport.summaryFr,
+      summaryJa: latestPlacementReport.summaryJa
+    };
+
+    progress.placementTestDone = true;
+    progress.lastPlacementTestDate = nowIso;
+    progress.latestPlacementReport = latestPlacementReport;
+    progress.placementHistory = [historyEntry, ...(Array.isArray(progress.placementHistory) ? progress.placementHistory : [])];
+
+    return saveProgress(progress);
+  }
+
   function toggleFocusPointMastered(id) {
     const progress = loadProgress();
     progress.focusPoints = progress.focusPoints.map((fp) =>
@@ -599,6 +665,7 @@
     buildSystemPrompt,
     generateSessionSummary,
     commitSessionSummary,
+    commitPlacementResult,
     toggleFocusPointMastered,
     deleteFocusPoint,
     deleteVocabularyItem,

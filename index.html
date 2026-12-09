@@ -60,6 +60,25 @@
       </button>
     </div>
 
+    <!-- Placement Test Invitation Banner (Non-blocking) -->
+    <div class="placement-banner hidden" id="placement-banner" role="region" aria-label="Test de niveau / レベル診断テスト">
+      <div class="placement-banner-text">
+        <strong id="placement-banner-title">🎯 Évaluez votre niveau de français avec Jarvis (3 min) / フランス語レベル診断テスト</strong>
+        <p id="placement-banner-sub">Un court échange guidé et bienveillant en japonais/français pour créer votre programme sur mesure. / 緊張せずに5〜6回のやり取りであなた専用の学習プランを作ります。</p>
+      </div>
+      <div class="placement-banner-actions">
+        <button type="button" class="btn btn-small btn-primary" id="btn-placement-start-live">
+          🎙️ Passer le test oral (Jarvis Live)
+        </button>
+        <button type="button" class="btn btn-small btn-secondary" id="btn-placement-start-eco">
+          💬 Passer le test en Mode Économique
+        </button>
+        <button type="button" class="btn btn-small btn-secondary" id="btn-placement-dismiss">
+          Plus tard / 後でやる
+        </button>
+      </div>
+    </div>
+
     <!-- Primary Tab Navigation -->
     <nav class="tab-nav" role="tablist" aria-label="Modes d'apprentissage">
       <button type="button" class="tab-btn active" role="tab" id="tab-live" aria-selected="true" data-tab="live">
@@ -84,6 +103,23 @@
         </span>
       </button>
     </nav>
+
+    <!-- Active Placement Test Strip -->
+    <div class="placement-active-banner hidden" id="placement-active-banner" role="status">
+      <div class="placement-active-info">
+        <span class="badge tag-live">🎯 Test de niveau en cours / レベル診断中</span>
+        <span id="placement-active-scenario"></span>
+        <span class="badge" id="placement-turn-badge">0 échanges</span>
+      </div>
+      <div class="placement-active-actions">
+        <button type="button" class="btn btn-small btn-accent" id="btn-placement-finish">
+          ✅ Terminer le test et voir mon bilan / 診断結果を見る
+        </button>
+        <button type="button" class="btn btn-small btn-danger" id="btn-placement-cancel">
+          ✕ Annuler / 中止
+        </button>
+      </div>
+    </div>
 
     <!-- Main Panels -->
     <main class="main-content">
@@ -337,6 +373,15 @@
           </div>
         </div>
 
+        <!-- Placement Test Report & History Card -->
+        <div class="dash-card placement-card" id="progress-placement-card">
+          <div class="card-header">
+            <h3>🎯 Test de niveau & Plan d'apprentissage <span class="ja-sub">レベル診断と学習プラン</span></h3>
+            <div class="placement-card-actions" id="progress-placement-actions"></div>
+          </div>
+          <div id="progress-placement-body"></div>
+        </div>
+
         <!-- Monthly Consumption & Cost Card -->
         <div class="dash-card usage-card" id="progress-usage-card">
           <div class="card-header">
@@ -416,6 +461,14 @@
               <option value="C1">C1 · Autonome / 上級</option>
             </select>
           </div>
+        </div>
+
+        <div class="placement-settings-row">
+          <div class="placement-settings-info">
+            <strong>🎯 Test de niveau guidé <span class="ja-sub">レベル診断テスト</span></strong>
+            <span class="ja-muted" id="settings-placement-status"></span>
+          </div>
+          <div class="placement-settings-actions" id="settings-placement-actions"></div>
         </div>
 
         <div class="form-group">
@@ -564,11 +617,26 @@
     </div>
   </div>
 
+  <!-- MODAL: PLACEMENT TEST RESULT -->
+  <div class="modal-backdrop hidden" id="modal-placement-result" role="dialog" aria-modal="true" aria-labelledby="placement-result-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="placement-result-title">🎯 Résultat du test de niveau <span class="ja-sub">レベル診断結果</span></h2>
+        <button type="button" class="btn-close" id="btn-close-placement-result" aria-label="Fermer">✕</button>
+      </div>
+
+      <div class="modal-body" id="placement-result-body">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <script src="./usage.js"></script>
   <script src="./suggestions.js"></script>
+  <script src="./placement.js"></script>
   <script src="./memory.js"></script>
   <script src="./live-client.js"></script>
   <script src="./app.js"></script>
