@@ -1468,6 +1468,13 @@ body {
   font-weight: 700;
 }
 
+.suggestions-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .suggestions-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));

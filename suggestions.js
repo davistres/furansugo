@@ -55,6 +55,24 @@
         titleJa: 'よく使う丁寧なフレーズ',
         topicTag: 'avis',
         promptInstruction: 'Apprends-moi les phrases de politesse indispensables (excusez-moi, s’il vous plaît, pardon, je ne comprends pas) en japonais et en français.'
+      },
+      {
+        id: 'A0_grammaire_1',
+        level: 'A0',
+        emoji: '🧩',
+        titleFr: 'Être, avoir & un/une en dialogue',
+        titleJa: 'être・avoirとun/uneの会話練習',
+        topicTag: 'grammaire',
+        promptInstruction: 'Fais-moi pratiquer « je suis », « j’ai » et « un / une » dans un mini-dialogue très simple niveau A0, sans long cours de grammaire, avec des repères en japonais.'
+      },
+      {
+        id: 'A0_roleplay_1',
+        level: 'A0',
+        emoji: '🥖',
+        titleFr: 'Jeu de rôle : à la boulangerie',
+        titleJa: 'ロールプレイ：パン屋さんで',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jouons une petite scène niveau A0 à la boulangerie : tu es le boulanger et je demande poliment une baguette ou un croissant avec 2 ou 3 mots.'
       }
     ],
 
@@ -103,6 +121,24 @@
         titleJa: '好き・嫌いを伝える表現',
         topicTag: 'avis',
         promptInstruction: 'Pratiquons les expressions « j’aime », « j’adore », « je n’aime pas » autour de la nourriture et des loisirs.'
+      },
+      {
+        id: 'A1_grammaire_1',
+        level: 'A1',
+        emoji: '🧩',
+        titleFr: 'Questions & négation (ne… pas)',
+        titleJa: '疑問文と否定文（ne...pas）を会話で',
+        topicTag: 'grammaire',
+        promptInstruction: 'Pratiquons ensemble les questions simples (« est-ce que… ? ») et la négation (« je ne veux pas », « je n’ai pas ») à travers un échange vivant niveau A1.'
+      },
+      {
+        id: 'A1_roleplay_1',
+        level: 'A1',
+        emoji: '🗺️',
+        titleFr: 'Jeu de rôle : demander son chemin',
+        titleJa: 'ロールプレイ：道を尋ねる',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jeu de rôle niveau A1 : je cherche la gare ou une station de métro à Paris et tu joues un passant français très aimable qui me guide.'
       }
     ],
 
@@ -151,6 +187,24 @@
         titleJa: 'プレゼント選びと理由の説明',
         topicTag: 'avis',
         promptInstruction: 'Discutons niveau A2 du choix d’un cadeau pour un ami en utilisant « parce que », « je pense que » et « c’est plus utile ».'
+      },
+      {
+        id: 'A2_grammaire_1',
+        level: 'A2',
+        emoji: '🧩',
+        titleFr: 'Futur proche & pronoms (le/la/lui)',
+        titleJa: '近接未来と代名詞（le/la/lui）の対話',
+        topicTag: 'grammaire',
+        promptInstruction: 'Fais-moi pratiquer le futur proche (« je vais… ») et les pronoms compléments (le, la, lui) dans un dialogue concret sur nos projets de la semaine.'
+      },
+      {
+        id: 'A2_roleplay_1',
+        level: 'A2',
+        emoji: '🩺',
+        titleFr: 'Jeu de rôle : à la pharmacie',
+        titleJa: 'ロールプレイ：薬局で症状を伝える',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jeu de rôle niveau A2 : tu es pharmacien en France et je viens expliquer que j’ai mal à la gorge ou un rhume pour demander un conseil.'
       }
     ],
 
@@ -199,6 +253,24 @@
         titleJa: '自分の意見を根拠とともに述べる',
         topicTag: 'avis',
         promptInstruction: 'Propose-moi un sujet du quotidien (télétravail ou vie en ville vs campagne) et aide-moi à nuancer mon avis avec « d’un côté », « cependant » et « à mon avis ».'
+      },
+      {
+        id: 'B1_grammaire_1',
+        level: 'B1',
+        emoji: '🧩',
+        titleFr: 'Conditionnel de politesse & souhaits',
+        titleJa: '条件法で丁寧な依頼・願望を言う',
+        topicTag: 'grammaire',
+        promptInstruction: 'Fais-moi utiliser le conditionnel présent (« je voudrais », « pourriez-vous », « j’aimerais ») en contexte réel pour formuler des demandes polies ou des envies.'
+      },
+      {
+        id: 'B1_roleplay_1',
+        level: 'B1',
+        emoji: '🚆',
+        titleFr: 'Jeu de rôle : organiser un week-end',
+        titleJa: 'ロールプレイ：友人と週末旅行を計画',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jeu de rôle niveau B1 : tu es mon ami français et nous organisons ensemble un week-end en train en négociant le programme, les horaires et le budget.'
       }
     ],
 
@@ -247,6 +319,24 @@
         titleJa: '社会テーマのディベート（仮定・接続法）',
         topicTag: 'avis',
         promptInstruction: 'Débattons niveau B2 de l’impact de l’intelligence artificielle sur nos habitudes. Joue l’avocat du diable pour me faire argumenter.'
+      },
+      {
+        id: 'B2_grammaire_1',
+        level: 'B2',
+        emoji: '🧩',
+        titleFr: 'Hypothèses (si + imparfait/conditionnel)',
+        titleJa: '仮定表現（si＋半過去・条件法）の対話',
+        topicTag: 'grammaire',
+        promptInstruction: 'Dialoguons sur des scénarios imaginaires (« et si on vivait… », « si j’avais su… ») pour pratiquer les hypothèses au présent et au passé sans théorie lourde.'
+      },
+      {
+        id: 'B2_roleplay_1',
+        level: 'B2',
+        emoji: '🤝',
+        titleFr: 'Jeu de rôle : négocier avec son patron',
+        titleJa: 'ロールプレイ：上司との条件交渉',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jeu de rôle niveau B2 : tu es mon responsable et je dois te convaincre d’accepter plus de télétravail ou un nouveau projet avec des arguments solides.'
       }
     ],
 
@@ -295,6 +385,24 @@
         titleJa: '反論・譲歩の高度な修辞技法',
         topicTag: 'avis',
         promptInstruction: 'Organisons un débat exigeant niveau C1 où je dois réfuter poliment un argument complexe à l’aide de concessions (« certes », « il n’en demeure pas moins que »).'
+      },
+      {
+        id: 'C1_grammaire_1',
+        level: 'C1',
+        emoji: '🧩',
+        titleFr: 'Subjonctif & nuances syntaxiques',
+        titleJa: '接続法と繊細な構文ニュアンス実践',
+        topicTag: 'grammaire',
+        promptInstruction: 'Conduisons une conversation niveau C1 qui m’amène naturellement à employer le subjonctif, l’inversion soutenue et la concordance des temps avec finesse.'
+      },
+      {
+        id: 'C1_roleplay_1',
+        level: 'C1',
+        emoji: '🏛️',
+        titleFr: 'Jeu de rôle : médiation diplomatique',
+        titleJa: 'ロールプレイ：職場での外交的な仲裁',
+        topicTag: 'jeu_de_role',
+        promptInstruction: 'Jeu de rôle niveau C1 : tu incarnes un partenaire ou collègue mécontent et je dois désamorcer le malentendu avec tact, nuance et précision stylistique.'
       }
     ]
   };
@@ -475,6 +583,7 @@
     const prompt = [
       `Tu conçois un catalogue réutilisable d'idées de cours de français pour des apprenantes japonaises au niveau CECRL ${lvl}.`,
       `Génère exactement ${needed} nouvelles suggestions de cours variées, motivantes et adaptées au niveau ${lvl}.`,
+      'Veille à varier les thèmes entre conversation quotidienne, prononciation, jeux de rôle (commerçant, ami, collègue, patron, etc.) et grammaire/conjugaison appliquée en dialogue.',
       focusSummary ? `Tu peux t'inspirer de ces points à travailler (${focusSummary}), tout en gardant des titres généraux et utiles pour d'autres élèves du même niveau ${lvl}.` : '',
       compactProfile ? `Contexte élève (pour l'inspiration pédagogique) : ${compactProfile.slice(0, 220)}` : '',
       `Ne répète AUCUN de ces thèmes déjà existants : ${excluded}`,
@@ -486,7 +595,7 @@
       '      "emoji": "1 emoji pertinent",',
       '      "titleFr": "Titre court en français (3 à 6 mots)",',
       '      "titleJa": "自然な日本語の短いタイトル",',
-      '      "topicTag": "mot-clé court (ex: voyage, prononciation, grammaire, culture, vie_quotidienne)",',
+      '      "topicTag": "quotidien, prononciation, jeu_de_role, grammaire ou culture",',
       '      "promptInstruction": "Consigne naturelle à la 1re personne que l’élève envoie à Jarvis pour démarrer l’exercice en français/japonais"',
       '    }',
       '  ]',

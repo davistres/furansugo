@@ -433,8 +433,8 @@ const JarvisSync = {
     try {
       const ref = getSharedCatalogRef(lvl);
       const snap = await getDoc(ref);
+      const base = Suggestions.getBaseCatalog(lvl);
       if (!snap.exists()) {
-        const base = Suggestions.getBaseCatalog(lvl);
         await setDoc(ref, sanitizeForFirestore({
           level: lvl,
           items: base,
@@ -445,7 +445,19 @@ const JarvisSync = {
 
       const data = snap.data() || {};
       const cloudItems = Array.isArray(data.items) ? data.items : [];
-      return Suggestions.saveLocalCatalog(lvl, cloudItems);
+      const merged = Suggestions.mergeCatalogLists(lvl, cloudItems, base);
+      const existingIds = new Set(cloudItems.map((it) => it && it.id).filter(Boolean));
+      const hasNew = merged.some((it) => !existingIds.has(it.id));
+
+      if (hasNew) {
+        await setDoc(ref, sanitizeForFirestore({
+          level: lvl,
+          items: merged,
+          updatedAt: new Date().toISOString()
+        }));
+      }
+
+      return Suggestions.saveLocalCatalog(lvl, merged);
     } catch (err) {
       console.warn('loadSharedCatalog error:', err);
       return localFallback;
@@ -467,11 +479,16 @@ const JarvisSync = {
       const snap = await getDoc(ref);
       const existingCloud = snap.exists() && Array.isArray(snap.data()?.items) ? snap.data().items : [];
       const merged = Suggestions.mergeCatalogLists(lvl, existingCloud, localMerged);
-      await setDoc(ref, sanitizeForFirestore({
-        level: lvl,
-        items: merged,
-        updatedAt: new Date().toISOString()
-      }));
+      const existingIds = new Set(existingCloud.map((it) => it && it.id).filter(Boolean));
+      const hasNew = !snap.exists() || merged.some((it) => !existingIds.has(it.id));
+
+      if (hasNew) {
+        await setDoc(ref, sanitizeForFirestore({
+          level: lvl,
+          items: merged,
+          updatedAt: new Date().toISOString()
+        }));
+      }
       return Suggestions.saveLocalCatalog(lvl, merged);
     } catch (err) {
       console.warn('appendSharedCatalog error:', err);

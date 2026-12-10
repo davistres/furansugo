@@ -80,7 +80,7 @@
       'btn-live-toggle', 'live-toggle-fr', 'live-toggle-ja',
       'btn-live-mute', 'live-mute-icon', 'live-mute-fr', 'live-mute-ja',
       'btn-live-finish', 'live-turn-count', 'live-transcript',
-      'live-suggestions-box', 'live-suggestions-level', 'btn-live-refresh-suggestions', 'live-suggestions-list',
+      'live-suggestions-box', 'live-suggestions-level', 'btn-live-omakase', 'btn-live-refresh-suggestions', 'live-suggestions-list',
       'live-text-form', 'live-text-input', 'btn-live-send-text',
       'btn-eco-lang-fr', 'btn-eco-lang-ja', 'eco-tts-select', 'btn-eco-autospeak', 'eco-autospeak-label',
       'btn-eco-mute', 'eco-mute-icon', 'eco-mute-label',
@@ -1609,6 +1609,19 @@
     }
   }
 
+  function handleLiveOmakaseClick() {
+    const omakasePrompt = 'Jarvis, je te laisse choisir ! Propose-moi un thème de conversation, un petit jeu de rôle ou un point de français adapté à mon niveau et à ma mémoire, puis lançons le dialogue.';
+    if (state.liveClient && state.liveClient.connected) {
+      finalizeLiveDraft();
+      pushTranscriptTurn('user', omakasePrompt, 'live');
+      renderLiveTranscript();
+      state.liveClient.sendTextTurn(omakasePrompt);
+      showToast('🎲 Jarvis choisit le thème ! / おまかせテーマを開始', 'success');
+    } else {
+      toggleLiveSession({ initialPrompt: omakasePrompt });
+    }
+  }
+
   async function handleRefreshSuggestionsClick(btnEl) {
     if (!btnEl || btnEl.disabled) return;
     const originalHtml = btnEl.innerHTML;
@@ -2629,6 +2642,7 @@
       const btn = e.target.closest('[data-suggestion-id]');
       if (btn) handleSuggestionClick(btn.getAttribute('data-suggestion-id'), 'live');
     });
+    dom['btn-live-omakase'].addEventListener('click', handleLiveOmakaseClick);
     dom['btn-live-refresh-suggestions'].addEventListener('click', () => {
       handleRefreshSuggestionsClick(dom['btn-live-refresh-suggestions']);
     });
