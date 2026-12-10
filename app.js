@@ -11,6 +11,25 @@
   const Usage = global.JarvisUsage;
   const Suggestions = global.JarvisSuggestions;
   const Placement = global.JarvisPlacement;
+  const I18n = global.JarvisI18n;
+
+  function t(key, params) {
+    return I18n ? I18n.t(key, params) : key;
+  }
+
+  function isJaUi() {
+    return I18n ? I18n.isJa() : true;
+  }
+
+  function formatLevelPillText(lvl) {
+    if (!lvl) return 'A0（入門）';
+    return isJaUi() ? `${lvl.shortFr}（${lvl.ja}）` : `${lvl.shortFr} (${lvl.ja})`;
+  }
+
+  function formatLevelFullText(lvl) {
+    if (!lvl) return 'A0（入門）';
+    return isJaUi() ? `${lvl.shortFr}（${lvl.ja}）` : `${lvl.fr} (${lvl.ja})`;
+  }
 
   const state = {
     settings: Memory.loadSettings(),
@@ -29,6 +48,7 @@
       sending: false,
       recognition: null,
       listening: false,
+      welcomeKind: 'initial', // 'initial' | 'after_session'
       history: [], // { role: 'user'|'model', text }
       audioCache: new Map(), // idx -> { url, voice, model }
       player: {
@@ -58,7 +78,9 @@
       bannerDismissed: false,
       pendingAnalysis: null
     },
-    pendingSummary: null
+    pendingSummary: null,
+    lastSavedSession: null,
+    lastPlacementReport: null
   };
 
   const dom = {};
@@ -67,6 +89,7 @@
     const ids = [
       'header-student-label', 'btn-usage-badge', 'header-usage-text',
       'btn-auth-login', 'auth-user-box', 'sync-status-badge', 'auth-user-avatar', 'auth-user-name', 'btn-auth-logout',
+      'btn-ui-lang-ja', 'btn-ui-lang-bi',
       'btn-open-settings',
       'env-banner', 'env-banner-text', 'btn-banner-settings',
       'placement-banner', 'placement-banner-title', 'placement-banner-sub',
@@ -139,9 +162,9 @@
     const sec = Math.max(0, Math.floor(totalSec || 0));
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
-    if (h > 0) return `${h}h ${m}min`;
-    if (m > 0) return `${m} min`;
-    return `${sec} s`;
+    if (h > 0) return t('time_h_m', { h, m });
+    if (m > 0) return t('time_m', { m });
+    return t('time_s', { s: sec });
   }
 
   function showToast(message, type) {
@@ -158,26 +181,67 @@
   /* Header, Environment Banner & Tab Switching                                 */
   /* -------------------------------------------------------------------------- */
 
+  function applyUiLanguage(lang, opts) {
+    const options = opts || {};
+    const normalized = I18n ? I18n.setLang(lang) : (lang === 'bilingual' ? 'bilingual' : 'ja');
+
+    if (dom['btn-ui-lang-ja']) dom['btn-ui-lang-ja'].classList.toggle('active', normalized === 'ja');
+    if (dom['btn-ui-lang-bi']) dom['btn-ui-lang-bi'].classList.toggle('active', normalized === 'bilingual');
+
+    if (I18n) {
+      I18n.applyDom(document);
+    }
+
+    if (options.persist) {
+      state.settings = Memory.saveSettings({ uiLang: normalized });
+      if (options.syncCloud) {
+        pushProfileToCloud();
+      }
+    }
+
+    populateVoicesDropdown();
+    populateBrowserVoicesDropdowns();
+    refreshHeaderAndBanner();
+    updateAuthHeaderUI(global.JarvisSync ? global.JarvisSync.getUser() : null);
+    updateSyncStatusUI(global.JarvisSync ? global.JarvisSync.getSyncStatus() : 'offline');
+    updateLiveUI(state.liveState);
+    updateMuteButtonUI();
+    updateEcoToolbarUI();
+    updateFinishButtonsState();
+    renderLiveTranscript();
+    if (state.eco.history.length > 0) {
+      renderEcoMessages();
+    } else if (!state.placement.active) {
+      renderEcoWelcome(state.eco.welcomeKind);
+    }
+    renderSuggestionsUI();
+    renderDashboard();
+
+    if (dom['modal-summary'] && !dom['modal-summary'].classList.contains('hidden') && state.lastSavedSession) {
+      renderSavedSummaryModal(state.lastSavedSession);
+    }
+    if (dom['modal-placement-result'] && !dom['modal-placement-result'].classList.contains('hidden') && state.lastPlacementReport) {
+      renderPlacementResultModal(state.lastPlacementReport);
+    }
+  }
+
   function refreshHeaderAndBanner() {
     const s = state.settings;
     const lvlCode = Memory.normalizeLevel(s.level);
     const lvl = Memory.LEVEL_LABELS[lvlCode] || Memory.LEVEL_LABELS.A0;
     const isSignedIn = Boolean(global.JarvisSync && global.JarvisSync.isSignedIn());
     const name = (s.studentName || '').trim();
+    const lvlText = formatLevelPillText(lvl);
     dom['header-student-label'].textContent = !isSignedIn && name
-      ? `${name} · ${lvl.shortFr} (${lvl.ja})`
-      : `${lvl.shortFr} (${lvl.ja})`;
+      ? `${name} · ${lvlText}`
+      : lvlText;
 
     const warnings = [];
     if (global.location.protocol === 'file:') {
-      warnings.push(
-        'Page ouverte via file:// — Jarvis Live (AudioWorklet & micro) nécessite un serveur HTTP (localhost ou GitHub Pages).'
-      );
+      warnings.push(t('env_file_warning'));
     }
     if (!s.apiKey) {
-      warnings.push(
-        'Aucune clé API Google Gemini configurée. Cliquez sur « Configurer » pour démarrer. / Gemini APIキーを設定してください。'
-      );
+      warnings.push(t('env_no_key_warning'));
     }
 
     if (warnings.length > 0) {
@@ -255,9 +319,9 @@
     const inPlacement = Boolean(state.placement.active);
     dom['btn-live-finish'].disabled = inPlacement || (!hasTurns && !isLiveActive);
     dom['btn-eco-finish'].disabled = inPlacement || !hasTurns;
-    dom['live-turn-count'].textContent = `${state.session.transcript.length} échanges`;
+    dom['live-turn-count'].textContent = t('turns_count', { n: state.session.transcript.length });
     if (dom['placement-turn-badge']) {
-      dom['placement-turn-badge'].textContent = `${state.placement.transcript.length} échanges`;
+      dom['placement-turn-badge'].textContent = t('turns_count', { n: state.placement.transcript.length });
     }
     if (dom['btn-placement-finish']) {
       dom['btn-placement-finish'].disabled = !inPlacement || state.placement.transcript.length === 0;
@@ -309,27 +373,24 @@
     const hasDraft = Boolean(state.liveDraft.user.trim() || state.liveDraft.model.trim());
 
     if (liveTurns.length === 0 && !hasDraft) {
-      feed.innerHTML = `
-        <div class="empty-state">
-          Les sous-titres en français et japonais s'afficheront ici en temps réel.<br>
-          <span class="ja-muted">会話のリアルタイム字幕がここに表示されます。</span>
-        </div>`;
+      feed.innerHTML = `<div class="empty-state">${t('live_subtitles_empty_html')}</div>`;
       return;
     }
 
-    const htmlParts = liveTurns.map((t) => {
-      const label = t.role === 'user' ? (state.settings.studentName || 'Vous / あなた') : 'Jarvis';
+    const userLabel = state.settings.studentName || t('sender_you');
+    const htmlParts = liveTurns.map((turn) => {
+      const label = turn.role === 'user' ? userLabel : 'Jarvis';
       return `
-        <div class="bubble-row ${t.role}">
+        <div class="bubble-row ${turn.role}">
           <div class="bubble-meta">${escapeHtml(label)}</div>
-          <div class="bubble">${formatRichText(t.text)}</div>
+          <div class="bubble">${formatRichText(turn.text)}</div>
         </div>`;
     });
 
     if (state.liveDraft.user.trim()) {
       htmlParts.push(`
         <div class="bubble-row user">
-          <div class="bubble-meta">${escapeHtml(state.settings.studentName || 'Vous / あなた')} · …</div>
+          <div class="bubble-meta">${escapeHtml(userLabel)} · …</div>
           <div class="bubble streaming">${formatRichText(state.liveDraft.user)}</div>
         </div>`);
     }
@@ -352,11 +413,11 @@
     dom['live-status-chip'].setAttribute('data-state', nextState);
 
     const statusLabels = {
-      idle: { chip: 'Prêt à démarrer / 準備完了', orbFr: 'JARVIS', orbJa: '待機中' },
-      connecting: { chip: 'Connexion en cours… / 接続中…', orbFr: 'CONNEXION', orbJa: '接続中' },
-      listening: { chip: 'À l’écoute / 聞き取り中', orbFr: 'ÉCOUTE', orbJa: '聞いています' },
-      speaking: { chip: 'Jarvis parle / 発話中', orbFr: 'JARVIS', orbJa: '話しています' },
-      error: { chip: 'Erreur de connexion / 接続エラー', orbFr: 'ERREUR', orbJa: 'エラー' }
+      idle: { chip: t('live_status_idle'), orbFr: t('orb_main_idle'), orbJa: t('orb_sub_idle') },
+      connecting: { chip: t('live_status_connecting'), orbFr: t('orb_main_connecting'), orbJa: t('orb_sub_connecting') },
+      listening: { chip: t('live_status_listening'), orbFr: t('orb_main_listening'), orbJa: t('orb_sub_listening') },
+      speaking: { chip: t('live_status_speaking'), orbFr: t('orb_main_speaking'), orbJa: t('orb_sub_speaking') },
+      error: { chip: t('live_status_error'), orbFr: t('orb_main_error'), orbJa: t('orb_sub_error') }
     };
     const info = statusLabels[nextState] || statusLabels.idle;
     dom['live-status-text'].textContent = info.chip;
@@ -367,8 +428,8 @@
     const isBusy = isConnected || nextState === 'connecting';
 
     dom['btn-live-toggle'].classList.toggle('active-stop', isBusy);
-    dom['live-toggle-fr'].textContent = isBusy ? 'Arrêter Live' : 'Démarrer Jarvis Live';
-    dom['live-toggle-ja'].textContent = isBusy ? 'ライブを停止' : 'ライブ会話を開始';
+    dom['live-toggle-fr'].textContent = isBusy ? t('live_stop_main') : t('live_start_main');
+    dom['live-toggle-ja'].textContent = isBusy ? t('live_stop_sub') : t('live_start_sub');
 
     dom['btn-live-mute'].disabled = !isConnected;
     dom['live-text-input'].disabled = !isConnected;
@@ -397,7 +458,7 @@
     }
 
     if (!state.settings.apiKey) {
-      showToast('Veuillez d’abord saisir votre clé API Google Gemini dans les Paramètres.', 'error');
+      showToast(t('toast_need_key'), 'error');
       openSettingsModal();
       return;
     }
@@ -505,16 +566,16 @@
         }
         state.liveClient.sendTextTurn(initialPrompt);
       }
-      showToast('Jarvis Live connecté ! Parlez quand vous voulez.', 'success');
+      showToast(t('toast_live_connected'), 'success');
     } catch (err) {
-      showToast(err?.message || 'Échec de connexion à Jarvis Live.', 'error');
+      showToast(err?.message || t('toast_live_failed'), 'error');
     }
   }
 
   function updateMuteButtonUI() {
     dom['live-mute-icon'].textContent = state.liveMuted ? '🔇' : '🎤';
-    dom['live-mute-fr'].textContent = state.liveMuted ? 'Réactiver micro' : 'Couper le micro';
-    dom['live-mute-ja'].textContent = state.liveMuted ? 'ミュート解除' : 'ミュート';
+    dom['live-mute-fr'].textContent = state.liveMuted ? t('live_unmute_main') : t('live_mute_main');
+    dom['live-mute-ja'].textContent = state.liveMuted ? t('live_unmute_sub') : t('live_mute_sub');
   }
 
   function toggleLiveMute() {
@@ -613,11 +674,11 @@
     const fillSelect = (selectEl, langPrefix, savedVal) => {
       const voices = getSortedBrowserVoices(langPrefix);
       const autoLabel = langPrefix === 'fr'
-        ? 'Automatique (meilleure voix FR) / 自動選択'
-        : 'Automatique (meilleure voix JA) / 自動選択';
+        ? t('browser_voice_auto_fr')
+        : t('browser_voice_auto_ja');
       const opts = [`<option value="">${escapeHtml(autoLabel)}</option>`];
       for (const v of voices) {
-        const tag = v.localService ? 'Local' : 'Online/Natural';
+        const tag = v.localService ? t('browser_voice_local') : t('browser_voice_online');
         opts.push(`<option value="${escapeHtml(v.voiceURI)}">${escapeHtml(v.name)} (${escapeHtml(v.lang)} · ${tag})</option>`);
       }
       selectEl.innerHTML = opts.join('');
@@ -722,17 +783,17 @@
       btn.disabled = false;
 
       if (isCurrent && p.status === 'loading') {
-        btn.textContent = '⏳ Génération...';
+        btn.textContent = t('eco_btn_generating');
         btn.classList.add('btn-audio-loading');
         btn.disabled = true;
       } else if (isCurrent && p.status === 'playing') {
-        btn.textContent = '⏸️ Pause';
+        btn.textContent = t('eco_btn_pause');
         btn.classList.add('btn-audio-active');
       } else if (isCurrent && p.status === 'paused') {
-        btn.textContent = '▶️ Reprendre';
+        btn.textContent = t('eco_btn_resume');
         btn.classList.add('btn-audio-paused');
       } else {
-        btn.textContent = '▶️ Écouter';
+        btn.textContent = t('eco_btn_listen');
       }
     });
 
@@ -817,7 +878,7 @@
     if (!clean) return;
 
     if (!state.settings.apiKey) {
-      showToast('Clé API manquante — lecture avec la voix du navigateur.', 'error');
+      showToast(t('toast_eco_no_key_tts'), 'error');
       playBubbleWithBrowserTts(idx);
       return;
     }
@@ -907,7 +968,7 @@
 
       audio.onerror = () => {
         if (state.eco.player.token === myToken) {
-          showToast('Erreur de lecture audio — bascule sur la voix du navigateur.', 'error');
+          showToast(t('toast_eco_audio_fallback'), 'error');
           playBubbleWithBrowserTts(idx);
         }
       };
@@ -931,7 +992,7 @@
       }
     } catch (_) {
       if (state.eco.player.token !== myToken) return;
-      showToast('Voix Jarvis indisponible — bascule sur la voix du navigateur.', 'error');
+      showToast(t('toast_eco_tts_fallback'), 'error');
       playBubbleWithBrowserTts(idx);
     }
   }
@@ -1017,17 +1078,18 @@
       return;
     }
 
+    const userSender = state.settings.studentName || t('sender_you');
     const html = visibleMessages.map(({ msg, idx }) => {
       const isModel = msg.role === 'model';
-      const sender = isModel ? 'Jarvis' : (state.settings.studentName || 'Vous / あなた');
+      const sender = isModel ? 'Jarvis' : userSender;
       const actionsHtml = isModel
         ? `
           <div class="bubble-actions">
             <button type="button" class="btn btn-small btn-secondary" data-audio-toggle="${idx}">
-              ▶️ Écouter
+              ${escapeHtml(t('eco_btn_listen'))}
             </button>
             <button type="button" class="btn btn-small btn-secondary" data-audio-stop="${idx}" disabled>
-              ⏹️ Stop
+              ${escapeHtml(t('eco_btn_stop'))}
             </button>
           </div>`
         : '';
@@ -1052,7 +1114,7 @@
     if (!text || state.eco.sending) return;
 
     if (!state.settings.apiKey) {
-      showToast('Veuillez configurer votre clé API Gemini dans les Paramètres.', 'error');
+      showToast(t('toast_need_key'), 'error');
       openSettingsModal();
       return;
     }
@@ -1075,7 +1137,7 @@
     const typingEl = document.createElement('div');
     typingEl.className = 'bubble-row model';
     typingEl.id = 'eco-typing-row';
-    typingEl.innerHTML = '<div class="bubble-meta">Jarvis</div><div class="bubble streaming">Jarvis réfléchit… / 入力中…</div>';
+    typingEl.innerHTML = `<div class="bubble-meta">Jarvis</div><div class="bubble streaming">${escapeHtml(t('eco_typing'))}</div>`;
     container.appendChild(typingEl);
     container.scrollTop = container.scrollHeight;
 
@@ -1104,7 +1166,7 @@
       });
 
       if (!res.ok) {
-        let msg = `Erreur API (${res.status})`;
+        let msg = t('err_api_status', { status: res.status });
         try {
           const errJson = await res.json();
           if (errJson?.error?.message) msg = errJson.error.message;
@@ -1124,7 +1186,7 @@
       }
       const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
       if (!reply) {
-        throw new Error('Réponse vide reçue du modèle.');
+        throw new Error(t('toast_eco_empty_reply'));
       }
 
       state.eco.history.push({ role: 'model', text: reply });
@@ -1137,7 +1199,7 @@
       }
     } catch (err) {
       typingEl.remove();
-      showToast(err?.message || 'Erreur lors de la réponse en Mode Économique.', 'error');
+      showToast(err?.message || t('toast_eco_reply_err'), 'error');
     } finally {
       state.eco.sending = false;
       dom['btn-eco-send'].disabled = false;
@@ -1155,17 +1217,17 @@
     const autoOn = Boolean(state.settings.autoSpeakEco);
     dom['btn-eco-autospeak'].setAttribute('aria-pressed', String(autoOn));
     dom['eco-autospeak-label'].textContent = autoOn
-      ? 'Lecture auto : ON'
-      : 'Lecture auto : OFF';
+      ? t('eco_autospeak_on')
+      : t('eco_autospeak_off');
 
     const muted = Boolean(state.eco.player.muted);
     dom['btn-eco-mute'].classList.toggle('is-muted', muted);
     dom['btn-eco-mute'].setAttribute('aria-pressed', String(muted));
     dom['eco-mute-icon'].textContent = muted ? '🔇' : '🔊';
-    dom['eco-mute-label'].textContent = muted ? 'Muet' : 'Son actif';
+    dom['eco-mute-label'].textContent = muted ? t('eco_mute_on') : t('eco_mute_off');
 
     const rate = state.settings.speechRate || 1;
-    dom['eco-speed-label'].textContent = `Vitesse : ${rate}x`;
+    dom['eco-speed-label'].textContent = t('eco_speed_label', { rate });
   }
 
   function stopEcoRecognition() {
@@ -1176,13 +1238,13 @@
     }
     state.eco.listening = false;
     dom['btn-eco-mic'].classList.remove('listening');
-    dom['eco-mic-label'].textContent = 'Parler';
+    dom['eco-mic-label'].textContent = t('eco_mic_idle');
   }
 
   function toggleEcoRecognition() {
     const SpeechRec = global.SpeechRecognition || global.webkitSpeechRecognition;
     if (!SpeechRec) {
-      showToast('La reconnaissance vocale Web Speech API n’est pas supportée sur ce navigateur (essayez Chrome ou Edge).', 'error');
+      showToast(t('toast_eco_no_speech'), 'error');
       return;
     }
 
@@ -1203,7 +1265,7 @@
     recognition.onstart = () => {
       state.eco.listening = true;
       dom['btn-eco-mic'].classList.add('listening');
-      dom['eco-mic-label'].textContent = 'Écoute…';
+      dom['eco-mic-label'].textContent = t('eco_mic_listening');
     };
 
     recognition.onresult = (event) => {
@@ -1216,7 +1278,7 @@
 
     recognition.onerror = (event) => {
       if (event.error !== 'aborted') {
-        showToast(`Micro (${event.error}) — vérifiez les permissions du navigateur.`, 'error');
+        showToast(t('toast_eco_mic_err', { err: event.error }), 'error');
       }
       stopEcoRecognition();
     };
@@ -1251,12 +1313,12 @@
     pauseSessionTimer();
 
     if (state.session.transcript.length === 0) {
-      showToast('Aucun échange enregistré dans cette séance pour le moment.', 'error');
+      showToast(t('toast_no_turns'), 'error');
       return;
     }
 
     if (!state.settings.apiKey) {
-      showToast('Clé API requise pour générer le bilan de séance.', 'error');
+      showToast(t('toast_need_key_summary'), 'error');
       openSettingsModal();
       return;
     }
@@ -1278,8 +1340,8 @@
     dom['summary-modal-body'].innerHTML = `
       <div class="summary-loading">
         <div class="spinner"></div>
-        <p><strong>Jarvis prépare votre bilan personnalisé…</strong></p>
-        <p class="ja-muted">レッスンの要約と単語リストを作成しています…</p>
+        <p><strong>${escapeHtml(t('summary_loading_title'))}</strong></p>
+        <p class="ja-muted">${escapeHtml(t('summary_loading_sub'))}</p>
       </div>`;
 
     try {
@@ -1303,8 +1365,9 @@
 
       state.progress = progress;
       state.pendingSummary = null;
+      state.lastSavedSession = session;
       resetSessionState();
-      renderEcoWelcomeBack();
+      renderEcoWelcome('after_session');
       renderDashboard();
       refreshUsageUI();
 
@@ -1322,21 +1385,20 @@
 
       pushUsageToCloud(true);
       renderSavedSummaryModal(session);
-      showToast('Séance sauvegardée dans votre mémoire à long terme !', 'success');
+      showToast(t('toast_session_saved'), 'success');
     } catch (err) {
       dom['summary-modal-body'].innerHTML = `
         <div class="form-group">
           <p style="color: var(--rose); font-weight: 600;">
-            Impossible de générer le bilan : ${escapeHtml(err?.message || 'Erreur inconnue')}
+            ${escapeHtml(t('summary_err_title', { msg: err?.message || t('err_unknown') }))}
           </p>
           <p class="form-help">
-            Votre transcription est toujours conservée. Vous pouvez réessayer sans rien perdre.<br>
-            <span class="ja-muted">会話データは保持されています。再試行できます。</span>
+            ${t('summary_err_keep')}
           </p>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="btn-summary-dismiss">Fermer / 閉じる</button>
-          <button type="button" class="btn btn-primary" id="btn-summary-retry">Réessayer / 再試行</button>
+          <button type="button" class="btn btn-secondary" id="btn-summary-dismiss">${escapeHtml(t('close_btn'))}</button>
+          <button type="button" class="btn btn-primary" id="btn-summary-retry">${escapeHtml(t('retry_btn'))}</button>
         </div>`;
 
       document.getElementById('btn-summary-retry')?.addEventListener('click', runPendingSummarization);
@@ -1345,6 +1407,8 @@
   }
 
   function renderSavedSummaryModal(session) {
+    state.lastSavedSession = session;
+    const jaOnly = isJaUi();
     const vocabHtml = session.vocabulary.length > 0
       ? session.vocabulary.map((v) => `
           <div class="vocab-item">
@@ -1355,7 +1419,7 @@
               ${v.example ? `<div class="vocab-example">${escapeHtml(v.example)}</div>` : ''}
             </div>
           </div>`).join('')
-      : '<p class="ja-muted">Aucun nouveau mot extrait pour cette séance.</p>';
+      : `<p class="ja-muted">${escapeHtml(t('summary_vocab_empty'))}</p>`;
 
     const focusHtml = session.focusPoints.length > 0
       ? session.focusPoints.map((f) => `
@@ -1363,39 +1427,45 @@
             <div class="focus-head">
               <strong>${escapeHtml(f.topic)}</strong>
               <span class="tag tag-${f.category === 'grammar' ? 'grammar' : 'pronunciation'}">
-                ${f.category === 'grammar' ? 'Grammaire / 文法' : 'Prononciation / 発音'}
+                ${escapeHtml(f.category === 'grammar' ? t('tag_grammar') : t('tag_pronunciation'))}
               </span>
             </div>
             ${f.tipJa ? `<div class="vocab-ja" style="margin-top:6px;">${escapeHtml(f.tipJa)}</div>` : ''}
-            ${f.tipFr ? `<div class="vocab-example">${escapeHtml(f.tipFr)}</div>` : ''}
+            ${(!jaOnly && f.tipFr) ? `<div class="vocab-example">${escapeHtml(f.tipFr)}</div>` : ''}
           </div>`).join('')
-      : '<p class="ja-muted">Aucun point particulier signalé.</p>';
+      : `<p class="ja-muted">${escapeHtml(t('summary_focus_empty'))}</p>`;
+
+    const summaryBodyHtml = jaOnly
+      ? `<p style="margin:4px 0;">${escapeHtml(session.summaryJa || session.summaryFr || '')}</p>`
+      : `<p style="margin:4px 0;">${escapeHtml(session.summaryFr)}</p>${session.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(session.summaryJa)}</p>` : ''}`;
+
+    const nextBodyHtml = jaOnly
+      ? `<p style="margin:4px 0;">${escapeHtml(session.nextSuggestionJa || session.nextSuggestionFr || '')}</p>`
+      : `<p style="margin:4px 0;">${escapeHtml(session.nextSuggestionFr)}</p>${session.nextSuggestionJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(session.nextSuggestionJa)}</p>` : ''}`;
 
     dom['summary-modal-body'].innerHTML = `
       <div class="form-group">
-        <strong>Résumé / レッスン概要 (${formatDurationMMSS(session.durationSeconds)})</strong>
-        <p style="margin:4px 0;">${escapeHtml(session.summaryFr)}</p>
-        <p class="ja-muted" style="margin:0;">${escapeHtml(session.summaryJa)}</p>
+        <strong>${escapeHtml(t('summary_sec_overview', { duration: formatDurationMMSS(session.durationSeconds) }))}</strong>
+        ${summaryBodyHtml}
       </div>
       <div class="form-group">
-        <strong>Vocabulaire appris / 新しい単語・表現 (${session.vocabulary.length})</strong>
+        <strong>${escapeHtml(t('summary_sec_vocab', { count: session.vocabulary.length }))}</strong>
         <div class="vocab-list" style="max-height:180px;">${vocabHtml}</div>
       </div>
       <div class="form-group">
-        <strong>Points à travailler / 今後の課題</strong>
+        <strong>${escapeHtml(t('summary_sec_focus'))}</strong>
         <div class="focus-list" style="max-height:180px;">${focusHtml}</div>
       </div>
       <div class="form-group">
-        <strong>Pour la prochaine séance / 次回のおすすめ</strong>
-        <p style="margin:4px 0;">${escapeHtml(session.nextSuggestionFr)}</p>
-        <p class="ja-muted" style="margin:0;">${escapeHtml(session.nextSuggestionJa)}</p>
+        <strong>${escapeHtml(t('summary_sec_next'))}</strong>
+        ${nextBodyHtml}
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-summary-goto-progress">
-          📊 Voir Ma Progression / 記録を見る
+          ${escapeHtml(t('summary_goto_progress'))}
         </button>
         <button type="button" class="btn btn-primary" id="btn-summary-ok">
-          Parfait / 完了
+          ${escapeHtml(t('summary_ok_btn'))}
         </button>
       </div>`;
 
@@ -1410,15 +1480,21 @@
     dom['modal-summary'].classList.add('hidden');
   }
 
-  function renderEcoWelcomeBack() {
-    dom['eco-messages'].innerHTML = `
-      <div class="eco-welcome">
-        <h3>Nouvelle séance prête 💬</h3>
-        <p>
-          La séance précédente a été mémorisée par Jarvis. Choisissez une des 5 idées de cours ci-dessus ou écrivez librement !<br>
-          <span class="ja-muted">前回の記録はJarvisに保存されました。上のテーマを選ぶか、自由にメッセージを送って練習しましょう！</span>
-        </p>
-      </div>`;
+  function renderEcoWelcome(kind) {
+    state.eco.welcomeKind = kind === 'after_session' ? 'after_session' : 'initial';
+    if (state.eco.welcomeKind === 'after_session') {
+      dom['eco-messages'].innerHTML = `
+        <div class="eco-welcome">
+          <h3>${escapeHtml(t('eco_welcome_back_title'))}</h3>
+          <p>${t('eco_welcome_back_body_html')}</p>
+        </div>`;
+    } else {
+      dom['eco-messages'].innerHTML = `
+        <div class="eco-welcome">
+          <h3>${escapeHtml(t('eco_welcome_title'))}</h3>
+          <p>${t('eco_welcome_body_html')}</p>
+        </div>`;
+    }
   }
 
   /* -------------------------------------------------------------------------- */
@@ -1429,6 +1505,7 @@
     const level = Memory.normalizeLevel(state.settings.level);
     const items = Array.isArray(state.progress.activeSuggestions) ? state.progress.activeSuggestions : [];
     const usedSet = new Set(state.session.clickedSuggestionIds || []);
+    const jaOnly = isJaUi();
 
     if (dom['live-suggestions-level']) dom['live-suggestions-level'].textContent = level;
     if (dom['eco-suggestions-level']) dom['eco-suggestions-level'].textContent = level;
@@ -1436,16 +1513,19 @@
     const html = items.length > 0
       ? items.map((s) => {
           const isUsed = usedSet.has(s.id);
+          const textHtml = jaOnly
+            ? `<span class="suggestion-fr">${escapeHtml(s.titleJa || s.titleFr)}${isUsed ? ' ✓' : ''}</span>`
+            : `<span class="suggestion-fr">${escapeHtml(s.titleFr)}${isUsed ? ' ✓' : ''}</span>
+               <span class="suggestion-ja">${escapeHtml(s.titleJa || '')}</span>`;
           return `
             <button type="button" class="suggestion-chip ${isUsed ? 'is-used' : ''}" data-suggestion-id="${escapeHtml(s.id)}">
               <span class="suggestion-emoji" aria-hidden="true">${escapeHtml(s.emoji || '💬')}</span>
               <span class="suggestion-text">
-                <span class="suggestion-fr">${escapeHtml(s.titleFr)}${isUsed ? ' ✓' : ''}</span>
-                <span class="suggestion-ja">${escapeHtml(s.titleJa || '')}</span>
+                ${textHtml}
               </span>
             </button>`;
         }).join('')
-      : '<div class="ja-muted">Chargement des suggestions…</div>';
+      : `<div class="ja-muted">${escapeHtml(t('sugg_loading'))}</div>`;
 
     if (dom['live-suggestions-list']) dom['live-suggestions-list'].innerHTML = html;
     if (dom['eco-suggestions-list']) dom['eco-suggestions-list'].innerHTML = html;
@@ -1602,7 +1682,7 @@
         pushTranscriptTurn('user', sugg.promptInstruction, 'live');
         renderLiveTranscript();
         state.liveClient.sendTextTurn(sugg.promptInstruction);
-        showToast(`Thème injecté : ${sugg.titleFr}`, 'success');
+        showToast(t('toast_theme_injected', { title: isJaUi() ? (sugg.titleJa || sugg.titleFr) : sugg.titleFr }), 'success');
       } else {
         toggleLiveSession({ initialPrompt: sugg.promptInstruction });
       }
@@ -1616,7 +1696,7 @@
       pushTranscriptTurn('user', omakasePrompt, 'live');
       renderLiveTranscript();
       state.liveClient.sendTextTurn(omakasePrompt);
-      showToast('🎲 Jarvis choisit le thème ! / おまかせテーマを開始', 'success');
+      showToast(t('toast_omakase_started'), 'success');
     } else {
       toggleLiveSession({ initialPrompt: omakasePrompt });
     }
@@ -1624,9 +1704,8 @@
 
   async function handleRefreshSuggestionsClick(btnEl) {
     if (!btnEl || btnEl.disabled) return;
-    const originalHtml = btnEl.innerHTML;
     btnEl.disabled = true;
-    btnEl.textContent = '⏳ Chargement…';
+    btnEl.textContent = t('sugg_loading_btn');
     try {
       const currentIds = (state.progress.activeSuggestions || []).map((s) => s.id);
       await replaceSuggestions({
@@ -1634,7 +1713,7 @@
         markCompleted: false
       });
     } finally {
-      btnEl.innerHTML = originalHtml;
+      btnEl.innerHTML = t('sugg_refresh_html');
       btnEl.disabled = false;
     }
   }
@@ -1665,19 +1744,19 @@
     dom['kpi-total-time'].textContent = formatTotalTimeLabel(p.totalSeconds);
     dom['kpi-sessions-count'].textContent = String(p.sessions.length);
     dom['kpi-vocab-count'].textContent = String(p.vocabulary.length);
-    dom['kpi-level'].textContent = `${lvl.fr} (${lvl.ja})`;
+    dom['kpi-level'].textContent = formatLevelFullText(lvl);
 
     if (p.sessions.length > 0 && (p.sessions[0].nextSuggestionFr || p.sessions[0].nextSuggestionJa)) {
       const latest = p.sessions[0];
-      dom['next-suggestion-text'].innerHTML =
-        `${escapeHtml(latest.nextSuggestionFr)}<br><span class="ja-muted">${escapeHtml(latest.nextSuggestionJa)}</span>`;
+      dom['next-suggestion-text'].innerHTML = isJaUi()
+        ? escapeHtml(latest.nextSuggestionJa || latest.nextSuggestionFr)
+        : `${escapeHtml(latest.nextSuggestionFr)}<br><span class="ja-muted">${escapeHtml(latest.nextSuggestionJa)}</span>`;
     } else {
-      dom['next-suggestion-text'].textContent =
-        'Terminez votre première séance pour recevoir une recommandation personnalisée ! / 最初のレッスンを終えると、次回のおすすめが表示されます。';
+      dom['next-suggestion-text'].textContent = t('next_sugg_empty');
     }
 
     dom['compact-profile-box'].textContent =
-      p.compactProfile || 'Le profil mémoire compact se construira automatiquement après votre première séance sauvegardée.';
+      p.compactProfile || t('compact_profile_empty');
 
     renderVocabularyList();
     renderFocusList();
@@ -1696,18 +1775,18 @@
       const dayLabel = elig.daysRemaining <= 1 ? '1 jour' : `${elig.daysRemaining} jours`;
       return `
         <button type="button" class="btn btn-small btn-secondary" disabled>
-          ⏳ Prochain test disponible dans ${dayLabel} / あと${elig.daysRemaining}日で再受験可能
+          ${escapeHtml(t('placement_cooldown_btn', { dayLabel, days: elig.daysRemaining }))}
         </button>`;
     }
 
-    const labelLive = compact ? '🎙️ Test oral (Live)' : '🎙️ Passer le test oral (Live)';
-    const labelEco = compact ? '💬 Test Mode Éco' : '💬 Passer le test (Mode Éco)';
+    const labelLive = compact ? t('placement_start_live_compact') : t('placement_start_live');
+    const labelEco = compact ? t('placement_start_eco_compact') : t('placement_start_eco');
     return `
       <button type="button" class="btn btn-small btn-primary" data-placement-launch="live">
-        ${labelLive}
+        ${escapeHtml(labelLive)}
       </button>
       <button type="button" class="btn btn-small btn-secondary" data-placement-launch="eco">
-        ${labelEco}
+        ${escapeHtml(labelEco)}
       </button>`;
   }
 
@@ -1715,67 +1794,80 @@
     if (!dom['progress-placement-body']) return;
     const rep = state.progress.latestPlacementReport;
     const history = Array.isArray(state.progress.placementHistory) ? state.progress.placementHistory : [];
+    const jaOnly = isJaUi();
 
     let reportHtml = '';
     if (rep) {
       const lvl = Memory.LEVEL_LABELS[Memory.normalizeLevel(rep.cefrLevel)] || Memory.LEVEL_LABELS.A0;
       const strengthsHtml = Array.isArray(rep.strengths) && rep.strengths.length > 0
-        ? `<div class="placement-subbox"><h4>Points forts / 良い点</h4><ul>${rep.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
+        ? `<div class="placement-subbox"><h4>${escapeHtml(t('placement_strengths'))}</h4><ul>${rep.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
         : '';
       const prioritiesHtml = Array.isArray(rep.priorities) && rep.priorities.length > 0
-        ? `<div class="placement-subbox"><h4>Besoins prioritaires / 優先課題</h4><ul>${rep.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
+        ? `<div class="placement-subbox"><h4>${escapeHtml(t('placement_priorities'))}</h4><ul>${rep.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
         : '';
       const planHtml = Array.isArray(rep.learningPlan) && rep.learningPlan.length > 0
         ? `
           <div class="form-group" style="margin-bottom:10px;">
-            <strong>Feuille de route sur mesure / あなた専用の学習プラン</strong>
+            <strong>${escapeHtml(t('placement_plan_title'))}</strong>
             <ul class="placement-plan-list">
-              ${rep.learningPlan.map((st) => `
-                <li class="placement-plan-step">
-                  <strong>${st.step}. ${escapeHtml(st.titleFr)}</strong>
-                  ${st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : ''}
-                  ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
-                </li>`).join('')}
+              ${rep.learningPlan.map((st) => {
+                const stepTitle = jaOnly ? (st.titleJa || st.titleFr) : st.titleFr;
+                const stepSub = !jaOnly && st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : '';
+                return `
+                  <li class="placement-plan-step">
+                    <strong>${st.step}. ${escapeHtml(stepTitle)}</strong>
+                    ${stepSub}
+                    ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
+                  </li>`;
+              }).join('')}
             </ul>
           </div>`
         : '';
+
+      const scenarioLine = jaOnly
+        ? (rep.scenarioTitleJa || rep.scenarioTitleFr || '')
+        : (rep.scenarioTitleFr || '');
+      const summaryHtml = jaOnly
+        ? `<p style="margin:0 0 12px;">${escapeHtml(rep.summaryJa || rep.summaryFr || '')}</p>`
+        : `<p style="margin:0 0 4px;">${escapeHtml(rep.summaryFr)}</p>${rep.summaryJa ? `<p class="ja-muted" style="margin:0 0 12px;">${escapeHtml(rep.summaryJa)}</p>` : ''}`;
 
       reportHtml = `
         <div class="placement-level-hero">
           <span class="placement-cefr-badge">${escapeHtml(lvl.shortFr)}</span>
           <div>
-            <strong>${escapeHtml(lvl.fr)} (${escapeHtml(lvl.ja)})</strong>
-            <div class="ja-muted">${escapeHtml(rep.scenarioTitleFr || '')}</div>
+            <strong>${escapeHtml(formatLevelFullText(lvl))}</strong>
+            <div class="ja-muted">${escapeHtml(scenarioLine)}</div>
           </div>
         </div>
-        <p style="margin:0 0 4px;">${escapeHtml(rep.summaryFr)}</p>
-        ${rep.summaryJa ? `<p class="ja-muted" style="margin:0 0 12px;">${escapeHtml(rep.summaryJa)}</p>` : ''}
+        ${summaryHtml}
         ${(strengthsHtml || prioritiesHtml) ? `<div class="placement-cols">${strengthsHtml}${prioritiesHtml}</div>` : ''}
         ${planHtml}`;
     } else {
+      const currLvl = Memory.normalizeLevel(state.settings.level);
       reportHtml = `
         <p style="margin:0; color:var(--text-secondary);">
-          Vous n’avez pas encore passé le test de niveau initial (niveau actuel par défaut : <strong>${escapeHtml(Memory.normalizeLevel(state.settings.level))}</strong>). Passez-le en 3 minutes pour obtenir votre bilan CECRL et un plan sur mesure !<br>
-          <span class="ja-muted">まだレベル診断を受けていません（現在の初期設定：${escapeHtml(Memory.normalizeLevel(state.settings.level))}）。約3分の会話でCECRLレベルと専用プランを作成できます。</span>
+          ${t('placement_never_taken_html', { level: escapeHtml(currLvl) })}
         </p>`;
     }
 
     let historyHtml = '';
     if (history.length > 0) {
+      const dateLocale = jaOnly ? 'ja-JP' : 'fr-FR';
       historyHtml = `
         <div style="margin-top:12px;">
-          <strong style="font-size:0.86rem;">Historique des tests de niveau / 診断履歴</strong>
+          <strong style="font-size:0.86rem;">${escapeHtml(t('placement_history_title'))}</strong>
           <div class="placement-history-list">
             ${history.map((h) => {
-              const d = h.date ? new Date(h.date).toLocaleDateString('fr-FR') : '';
+              const d = h.date ? new Date(h.date).toLocaleDateString(dateLocale) : '';
+              const scTitle = jaOnly ? (h.scenarioTitleJa || h.scenarioTitleFr || '') : (h.scenarioTitleFr || '');
               return `
                 <div class="placement-history-item">
                   <div>
                     <span class="badge tag-live">${escapeHtml(h.cefrLevel)}</span>
                     <strong style="margin-left:6px;">${escapeHtml(d)}</strong>
-                    <span class="ja-muted" style="margin-left:6px;">${escapeHtml(h.scenarioTitleFr || '')}</span>
+                    <span class="ja-muted" style="margin-left:6px;">${escapeHtml(scTitle)}</span>
                   </div>
-                  <span class="tag ${h.mode === 'live' ? 'tag-live' : 'tag-eco'}">${h.mode === 'live' ? 'Live' : 'Éco'}</span>
+                  <span class="tag ${h.mode === 'live' ? 'tag-live' : 'tag-eco'}">${escapeHtml(h.mode === 'live' ? t('placement_mode_live') : t('placement_mode_eco'))}</span>
                 </div>`;
             }).join('')}
           </div>
@@ -1797,15 +1889,11 @@
       dom['placement-banner'].classList.toggle('hidden', !shouldShow);
       if (shouldShow) {
         if (elig.status === 'due_retake') {
-          dom['placement-banner-title'].textContent =
-            '🎉 1 mois s’est écoulé ! Repassez le test pour mesurer vos progrès / 1ヶ月経ちました！レベル診断で成長を確認しましょう';
-          dom['placement-banner-sub'].textContent =
-            'Voyez tout ce que vous avez acquis depuis votre dernier test avec Jarvis. / 前回の診断からの成長をJarvisと一緒に確認しましょう。';
+          dom['placement-banner-title'].textContent = t('placement_title_retake');
+          dom['placement-banner-sub'].textContent = t('placement_sub_retake');
         } else {
-          dom['placement-banner-title'].textContent =
-            '🎯 Évaluez votre niveau de français avec Jarvis (3 min) / フランス語レベル診断テスト';
-          dom['placement-banner-sub'].textContent =
-            'Un court échange guidé et bienveillant en japonais/français pour créer votre programme sur mesure. / 緊張せずに5〜6回のやり取りであなた専用の学習プランを作ります。';
+          dom['placement-banner-title'].textContent = t('placement_title_new');
+          dom['placement-banner-sub'].textContent = t('placement_sub_new');
         }
       }
     }
@@ -1814,8 +1902,10 @@
     if (dom['placement-active-banner']) {
       dom['placement-active-banner'].classList.toggle('hidden', !state.placement.active);
       if (state.placement.active && state.placement.scenario) {
+        const sc = state.placement.scenario;
+        const scTitle = isJaUi() ? (sc.titleJa || sc.titleFr) : sc.titleFr;
         dom['placement-active-scenario'].textContent =
-          `Scénario ${state.placement.scenario.number} : ${state.placement.scenario.titleFr}`;
+          t('placement_scenario_label', { num: sc.number, title: scTitle });
       }
     }
     if (dom['live-suggestions-box']) {
@@ -1836,12 +1926,12 @@
     if (dom['settings-placement-status']) {
       if (elig.canTake) {
         dom['settings-placement-status'].textContent = elig.status === 'due_retake'
-          ? 'Disponible pour réévaluation (30 jours écoulés) / 再診断が可能です'
-          : 'Non encore effectué / 未受験';
+          ? t('placement_settings_due')
+          : t('placement_settings_never');
       } else {
         const dayLabel = elig.daysRemaining <= 1 ? '1 jour' : `${elig.daysRemaining} jours`;
         dom['settings-placement-status'].textContent =
-          `Dernier test récent — prochain disponible dans ${dayLabel} / あと${elig.daysRemaining}日で再受験可能`;
+          t('placement_settings_cooldown', { dayLabel, days: elig.daysRemaining });
       }
     }
 
@@ -1853,11 +1943,11 @@
     if (!Placement) return;
     const elig = Placement.getEligibility(state.progress);
     if (!elig.canTake) {
-      showToast(`Prochain test disponible dans ${elig.daysRemaining} jours.`, 'error');
+      showToast(t('toast_placement_cooldown', { days: elig.daysRemaining }), 'error');
       return;
     }
     if (!state.settings.apiKey) {
-      showToast('Veuillez d’abord saisir votre clé API Google Gemini dans les Paramètres.', 'error');
+      showToast(t('toast_need_key'), 'error');
       openSettingsModal();
       return;
     }
@@ -1896,12 +1986,16 @@
         initialPrompt: 'Bonjour Jarvis ! Commençons le test de niveau.'
       });
     } else {
+      const scLabel = t('placement_scenario_label', {
+        num: scenario.number,
+        title: isJaUi() ? (scenario.titleJa || scenario.titleFr) : scenario.titleFr
+      });
       dom['eco-messages'].innerHTML = `
         <div class="eco-welcome">
-          <h3>🎯 Test de niveau en cours / レベル診断中</h3>
+          <h3>${escapeHtml(t('placement_eco_start_title'))}</h3>
           <p>
-            <strong>Scénario ${scenario.number} : ${escapeHtml(scenario.titleFr)}</strong><br>
-            <span class="ja-muted">${escapeHtml(scenario.titleJa)}</span>
+            <strong>${escapeHtml(scLabel)}</strong>
+            ${(!isJaUi() && scenario.titleJa) ? `<br><span class="ja-muted">${escapeHtml(scenario.titleJa)}</span>` : ''}
           </p>
         </div>`;
       await sendEcoMessage('Bonjour Jarvis ! Je suis prêt(e) pour le test de niveau.', { hiddenUser: true });
@@ -1923,9 +2017,9 @@
     state.placement.scenario = null;
     state.placement.transcript = [];
     resetSessionState();
-    renderEcoWelcomeBack();
+    renderEcoWelcome('initial');
     refreshPlacementUI();
-    showToast('Test de niveau annulé.', 'success');
+    showToast(t('toast_placement_cancelled'), 'success');
   }
 
   async function finishPlacementTest() {
@@ -1945,7 +2039,7 @@
     pauseSessionTimer();
 
     if (state.placement.transcript.length === 0) {
-      showToast('Répondez au moins à une question avant de terminer le test.', 'error');
+      showToast(t('toast_placement_min_turn'), 'error');
       return;
     }
 
@@ -1966,8 +2060,8 @@
     dom['placement-result-body'].innerHTML = `
       <div class="summary-loading">
         <div class="spinner"></div>
-        <p><strong>Jarvis analyse votre niveau et crée votre plan sur mesure…</strong></p>
-        <p class="ja-muted">レベル診断結果と専用学習プランを作成しています…</p>
+        <p><strong>${escapeHtml(t('placement_loading_title'))}</strong></p>
+        <p class="ja-muted">${escapeHtml(t('placement_loading_sub'))}</p>
       </div>`;
 
     try {
@@ -1985,6 +2079,7 @@
         mode: pending.mode
       });
       state.settings = Memory.saveSettings({ level: report.cefrLevel });
+      state.lastPlacementReport = report;
 
       state.placement.active = false;
       state.placement.mode = null;
@@ -1993,7 +2088,7 @@
       state.placement.pendingAnalysis = null;
 
       resetSessionState();
-      renderEcoWelcomeBack();
+      renderEcoWelcome('after_session');
       await ensureSuggestionsForLevel(report.cefrLevel, { forceLevelReset: true, syncCloud: false });
       refreshHeaderAndBanner();
       refreshUsageUI();
@@ -2001,21 +2096,20 @@
       pushAllToCloud();
 
       renderPlacementResultModal(report);
-      showToast(`Niveau évalué : ${report.cefrLevel} ! Programme mis à jour.`, 'success');
+      showToast(t('toast_placement_done', { level: report.cefrLevel }), 'success');
     } catch (err) {
       dom['placement-result-body'].innerHTML = `
         <div class="form-group">
           <p style="color: var(--rose); font-weight: 600;">
-            Impossible d’analyser le test : ${escapeHtml(err?.message || 'Erreur inconnue')}
+            ${escapeHtml(t('placement_err_title', { msg: err?.message || t('err_unknown') }))}
           </p>
           <p class="form-help">
-            Vos échanges sont conservés. Vous pouvez réessayer sans rien perdre.<br>
-            <span class="ja-muted">会話データは保持されています。再試行できます。</span>
+            ${t('placement_err_keep')}
           </p>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="btn-placement-retry-close">Fermer / 閉じる</button>
-          <button type="button" class="btn btn-primary" id="btn-placement-retry">Réessayer / 再試行</button>
+          <button type="button" class="btn btn-secondary" id="btn-placement-retry-close">${escapeHtml(t('close_btn'))}</button>
+          <button type="button" class="btn btn-primary" id="btn-placement-retry">${escapeHtml(t('retry_btn'))}</button>
         </div>`;
 
       document.getElementById('btn-placement-retry')?.addEventListener('click', runPlacementAnalysis);
@@ -2024,48 +2118,57 @@
   }
 
   function renderPlacementResultModal(report) {
+    state.lastPlacementReport = report;
+    const jaOnly = isJaUi();
     const lvl = Memory.LEVEL_LABELS[Memory.normalizeLevel(report.cefrLevel)] || Memory.LEVEL_LABELS.A0;
     const strengthsHtml = report.strengths.length > 0
-      ? `<div class="placement-subbox"><h4>Points forts / 良い点</h4><ul>${report.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
+      ? `<div class="placement-subbox"><h4>${escapeHtml(t('placement_strengths'))}</h4><ul>${report.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
       : '';
     const prioritiesHtml = report.priorities.length > 0
-      ? `<div class="placement-subbox"><h4>Besoins prioritaires / 優先課題</h4><ul>${report.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
+      ? `<div class="placement-subbox"><h4>${escapeHtml(t('placement_priorities'))}</h4><ul>${report.priorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>`
       : '';
     const planHtml = report.learningPlan.length > 0
       ? `
         <div class="form-group">
-          <strong>Feuille de route personnalisée / 学習ロードマップ</strong>
+          <strong>${escapeHtml(t('placement_plan_modal_title'))}</strong>
           <ul class="placement-plan-list">
-            ${report.learningPlan.map((st) => `
-              <li class="placement-plan-step">
-                <strong>${st.step}. ${escapeHtml(st.titleFr)}</strong>
-                ${st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : ''}
-                ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
-              </li>`).join('')}
+            ${report.learningPlan.map((st) => {
+              const stepTitle = jaOnly ? (st.titleJa || st.titleFr) : st.titleFr;
+              const stepSub = !jaOnly && st.titleJa ? `<span class="ja-sub">${escapeHtml(st.titleJa)}</span>` : '';
+              return `
+                <li class="placement-plan-step">
+                  <strong>${st.step}. ${escapeHtml(stepTitle)}</strong>
+                  ${stepSub}
+                  ${st.goal ? `<div class="vocab-example">${escapeHtml(st.goal)}</div>` : ''}
+                </li>`;
+            }).join('')}
           </ul>
         </div>`
       : '';
+
+    const summaryHtml = jaOnly
+      ? `<p style="margin:0;">${escapeHtml(report.summaryJa || report.summaryFr || '')}</p>`
+      : `<p style="margin:0 0 4px;">${escapeHtml(report.summaryFr)}</p>${report.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(report.summaryJa)}</p>` : ''}`;
 
     dom['placement-result-body'].innerHTML = `
       <div class="placement-level-hero">
         <span class="placement-cefr-badge">${escapeHtml(lvl.shortFr)}</span>
         <div>
-          <strong>Niveau détecté : ${escapeHtml(lvl.fr)} (${escapeHtml(lvl.ja)})</strong>
-          <div class="ja-muted">5 nouvelles suggestions adaptées au niveau ${escapeHtml(lvl.shortFr)} ont été chargées !</div>
+          <strong>${escapeHtml(t('placement_detected_level', { label: formatLevelFullText(lvl) }))}</strong>
+          <div class="ja-muted">${escapeHtml(t('placement_loaded_5_sugg', { level: lvl.shortFr }))}</div>
         </div>
       </div>
       <div class="form-group">
-        <p style="margin:0 0 4px;">${escapeHtml(report.summaryFr)}</p>
-        ${report.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(report.summaryJa)}</p>` : ''}
+        ${summaryHtml}
       </div>
       ${(strengthsHtml || prioritiesHtml) ? `<div class="placement-cols">${strengthsHtml}${prioritiesHtml}</div>` : ''}
       ${planHtml}
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-placement-result-progress">
-          📊 Ma Progression / 記録を見る
+          ${escapeHtml(t('summary_goto_progress'))}
         </button>
         <button type="button" class="btn btn-primary" id="btn-placement-result-ok">
-          Commencer à pratiquer / 練習を始める
+          ${escapeHtml(t('placement_start_practice'))}
         </button>
       </div>`;
 
@@ -2088,9 +2191,7 @@
     if (!Usage || !summary) return '';
 
     const isFree = summary.billingMode === 'free';
-    const modeLabel = isFree
-      ? 'Mode Gratuit (Free Tier — 0 €) / 無料枠'
-      : 'Mode Payant / Crédits Google AI Pro / 有料・クレジット';
+    const modeLabel = isFree ? t('usage_mode_free') : t('usage_mode_paid');
 
     let topTilesHtml = '';
     let creditBarHtml = '';
@@ -2099,19 +2200,19 @@
       topTilesHtml = `
         <div class="usage-summary-grid">
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Coût estimé / 推定費用</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_cost'))}</span>
             <strong class="usage-stat-val" style="color:var(--emerald);">0,00 €</strong>
-            <span class="usage-stat-sub">Free Tier actif</span>
+            <span class="usage-stat-sub">${escapeHtml(t('usage_stat_free_sub'))}</span>
           </div>
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Requêtes aujourd'hui / 本日の回数</span>
-            <strong class="usage-stat-val" style="color:var(--cyan);">${summary.todayRequests} req/j</strong>
-            <span class="usage-stat-sub">Remise à zéro quotidienne</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_today'))}</span>
+            <strong class="usage-stat-val" style="color:var(--cyan);">${escapeHtml(t('usage_stat_today_val', { n: summary.todayRequests }))}</strong>
+            <span class="usage-stat-sub">${escapeHtml(t('usage_stat_daily_reset'))}</span>
           </div>
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Requêtes ce mois (${escapeHtml(summary.monthKey)})</span>
-            <strong class="usage-stat-val">${summary.monthRequests} req</strong>
-            <span class="usage-stat-sub">Total brut : ${Usage.formatEur(summary.grossEur, true)}</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_month_req', { month: summary.monthKey }))}</span>
+            <strong class="usage-stat-val">${escapeHtml(t('usage_stat_month_req_val', { n: summary.monthRequests }))}</strong>
+            <span class="usage-stat-sub">${escapeHtml(t('usage_stat_gross_sub', { gross: Usage.formatEur(summary.grossEur, true) }))}</span>
           </div>
         </div>`;
     } else {
@@ -2120,26 +2221,26 @@
       topTilesHtml = `
         <div class="usage-summary-grid">
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Coût brut estimé / 総推定額</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_gross'))}</span>
             <strong class="usage-stat-val">${Usage.formatEur(summary.grossEur, true)}</strong>
             <span class="usage-stat-sub">${Usage.formatUsd(summary.grossUsd, true)} (1 $ = ${summary.usdToEur} €)</span>
           </div>
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Crédit Google AI Pro restant / 残クレジット</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_credit_rem'))}</span>
             <strong class="usage-stat-val" style="color:var(--emerald);">${Usage.formatUsd(summary.remainingCreditUsd, false)} ≈ ${Usage.formatEur(summary.remainingCreditEur, false)}</strong>
-            <span class="usage-stat-sub">sur ${Usage.formatUsd(summary.creditUsd, false)} ≈ ${Usage.formatEur(summary.creditEur, false)} / mois</span>
+            <span class="usage-stat-sub">${escapeHtml(t('usage_stat_credit_of', { usd: Usage.formatUsd(summary.creditUsd, false), eur: Usage.formatEur(summary.creditEur, false) }))}</span>
           </div>
           <div class="usage-stat-box">
-            <span class="usage-stat-label">Coût réel estimé à payer / 実質請求見込</span>
+            <span class="usage-stat-label">${escapeHtml(t('usage_stat_net'))}</span>
             <strong class="usage-stat-val" style="color:${overCredit ? 'var(--amber)' : 'var(--cyan)'};">${Usage.formatEur(summary.netPayableEur, true)}</strong>
-            <span class="usage-stat-sub">${overCredit ? Usage.formatUsd(summary.netPayableUsd, true) + ' au-delà du crédit' : '0,00 € sous le crédit mensuel'}</span>
+            <span class="usage-stat-sub">${escapeHtml(overCredit ? t('usage_stat_over_credit', { usd: Usage.formatUsd(summary.netPayableUsd, true) }) : t('usage_stat_under_credit'))}</span>
           </div>
         </div>`;
 
       creditBarHtml = `
         <div class="credit-progress-wrap">
           <div class="credit-progress-head">
-            <span>Utilisation du crédit mensuel / クレジット消化率</span>
+            <span>${escapeHtml(t('usage_credit_bar_label'))}</span>
             <span>${pct}% (${Usage.formatUsd(summary.grossUsd, false)} / ${Usage.formatUsd(summary.creditUsd, false)})</span>
           </div>
           <div class="credit-bar">
@@ -2149,38 +2250,38 @@
     }
 
     const rows = [
-      { key: 'live', label: '🎙️ Jarvis Live', model: state.settings.liveModel || 'gemini-4-live' },
-      { key: 'eco', label: '💬 Mode Économique', model: state.settings.textModel || 'gemini-4-hydrogen' },
-      { key: 'tts', label: '🔊 Voix TTS', model: state.settings.ecoTtsEngine === 'browser' ? 'gemini-3.8-flash-lite-tts' : state.settings.ecoTtsEngine },
-      { key: 'memory', label: '🧠 Mémoire', model: state.settings.textModel || 'gemini-4-hydrogen' }
+      { key: 'live', label: t('usage_row_live'), model: state.settings.liveModel || 'gemini-4-live' },
+      { key: 'eco', label: t('usage_row_eco'), model: state.settings.textModel || 'gemini-4-hydrogen' },
+      { key: 'tts', label: t('usage_row_tts'), model: state.settings.ecoTtsEngine === 'browser' ? 'gemini-3.8-flash-lite-tts' : state.settings.ecoTtsEngine },
+      { key: 'memory', label: t('usage_row_memory'), model: state.settings.textModel || 'gemini-4-hydrogen' }
     ];
 
     const rowsHtml = rows.map((r) => {
       const m = summary.modes[r.key] || { requests: 0, textIn: 0, textOut: 0, audioIn: 0, audioOut: 0, costUsd: 0 };
       const costEur = m.costUsd * summary.usdToEur;
       const inTokens = r.key === 'live'
-        ? `${Usage.formatTokens(m.audioIn)} audio / ${Usage.formatTokens(m.textIn)} txt`
+        ? t('usage_tok_pair', { audio: Usage.formatTokens(m.audioIn), txt: Usage.formatTokens(m.textIn) })
         : Usage.formatTokens(m.textIn + m.audioIn);
       const outTokens = (r.key === 'live' || r.key === 'tts')
-        ? `${Usage.formatTokens(m.audioOut)} audio / ${Usage.formatTokens(m.textOut)} txt`
+        ? t('usage_tok_pair', { audio: Usage.formatTokens(m.audioOut), txt: Usage.formatTokens(m.textOut) })
         : Usage.formatTokens(m.textOut + m.audioOut);
       const estTag = r.key === 'live' && summary.estimatedLiveTurns > 0
-        ? ` <span class="ja-muted">(dont ${summary.estimatedLiveTurns} tour(s) ~25 tok/s)</span>`
+        ? ` <span class="ja-muted">${escapeHtml(t('usage_est_turns', { n: summary.estimatedLiveTurns }))}</span>`
         : '';
 
       return `
         <tr>
-          <td><strong>${r.label}</strong>${estTag}</td>
+          <td><strong>${escapeHtml(r.label)}</strong>${estTag}</td>
           <td class="num">${m.requests}</td>
-          <td class="num">${inTokens}</td>
-          <td class="num">${outTokens}</td>
+          <td class="num">${escapeHtml(inTokens)}</td>
+          <td class="num">${escapeHtml(outTokens)}</td>
           <td class="num"><strong>${Usage.formatEur(costEur, true)}</strong> <span class="ja-muted">(${Usage.formatUsd(m.costUsd, true)})</span></td>
         </tr>`;
     }).join('');
 
     return `
       <div class="usage-meta-bar">
-        <span>Mois : <strong>${escapeHtml(summary.monthKey)}</strong> · Aujourd'hui : <strong>${summary.todayRequests} req</strong></span>
+        <span>${t('usage_meta_bar_html', { month: escapeHtml(summary.monthKey), today: summary.todayRequests })}</span>
         <span class="badge">${escapeHtml(modeLabel)}</span>
       </div>
       ${topTilesHtml}
@@ -2189,19 +2290,18 @@
         <table class="usage-table">
           <thead>
             <tr>
-              <th>Mode / 機能</th>
-              <th class="num">Req</th>
-              <th class="num">Tokens entrée</th>
-              <th class="num">Tokens sortie</th>
-              <th class="num">Coût brut</th>
+              <th>${escapeHtml(t('usage_col_mode'))}</th>
+              <th class="num">${escapeHtml(t('usage_col_req'))}</th>
+              <th class="num">${escapeHtml(t('usage_col_in'))}</th>
+              <th class="num">${escapeHtml(t('usage_col_out'))}</th>
+              <th class="num">${escapeHtml(t('usage_col_gross'))}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
       <p class="usage-note">
-        ℹ️ Estimation locale basée sur les tokens renvoyés par Gemini (<code>usageMetadata</code>) sur cet appareil. Elle est purement indicative et ne remplace pas la facturation officielle Google Cloud.<br>
-        <span class="ja-muted">この端末でGeminiから返されたトークン数に基づくローカル推定値です（公式請求額とは異なる場合があります）。</span>
+        ${t('usage_disclaimer_html')}
       </p>`;
   }
 
@@ -2212,15 +2312,18 @@
     const badgeText = dom['header-usage-text'];
 
     if (summary.billingMode === 'free') {
-      badgeText.textContent = `🆓 ${summary.todayRequests} req/j`;
+      badgeText.textContent = t('usage_badge_free', { n: summary.todayRequests });
       badge.classList.add('is-free');
       badge.classList.remove('is-over-credit');
-      badge.title = `Mode Gratuit (0,00 €) · ${summary.todayRequests} requête(s) aujourd'hui · Cliquez pour le détail`;
+      badge.title = t('usage_badge_free_title', { n: summary.todayRequests });
     } else {
       badgeText.textContent = `💶 ${Usage.formatEur(summary.netPayableEur, false)}`;
       badge.classList.remove('is-free');
       badge.classList.toggle('is-over-credit', summary.netPayableUsd > 0);
-      badge.title = `Brut ce mois : ${Usage.formatEur(summary.grossEur, true)} · Crédit restant : ${Usage.formatUsd(summary.remainingCreditUsd, false)} · Cliquez pour le détail`;
+      badge.title = t('usage_badge_paid_title', {
+        gross: Usage.formatEur(summary.grossEur, true),
+        rem: Usage.formatUsd(summary.remainingCreditUsd, false)
+      });
     }
 
     const html = renderUsageBreakdownHtml(summary);
@@ -2254,11 +2357,12 @@
     });
 
     if (items.length === 0) {
-      dom['vocab-list'].innerHTML =
-        '<div class="empty-state">Aucun mot enregistré pour le moment.<br><span class="ja-muted">まだ単語が登録されていません。</span></div>';
+      dom['vocab-list'].innerHTML = `<div class="empty-state">${t('vocab_empty_html')}</div>`;
       return;
     }
 
+    const listenTitle = escapeHtml(t('vocab_listen_title'));
+    const delTitle = escapeHtml(t('delete_title'));
     dom['vocab-list'].innerHTML = items.map((v) => `
       <div class="vocab-item">
         <div>
@@ -2270,59 +2374,70 @@
           ${v.example ? `<div class="vocab-example">${escapeHtml(v.example)}</div>` : ''}
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
-          <button type="button" class="btn btn-small btn-secondary" data-vocab-speak="${escapeHtml(v.fr)}" title="Écouter">🔊</button>
-          <button type="button" class="btn btn-small btn-danger" data-vocab-del="${escapeHtml(v.fr)}" title="Supprimer">🗑️</button>
+          <button type="button" class="btn btn-small btn-secondary" data-vocab-speak="${escapeHtml(v.fr)}" title="${listenTitle}">🔊</button>
+          <button type="button" class="btn btn-small btn-danger" data-vocab-del="${escapeHtml(v.fr)}" title="${delTitle}">🗑️</button>
         </div>
       </div>`).join('');
   }
 
   function renderFocusList() {
     const items = state.progress.focusPoints;
+    const jaOnly = isJaUi();
     if (items.length === 0) {
-      dom['focus-list'].innerHTML =
-        '<div class="empty-state">Les points de prononciation et de grammaire apparaîtront ici.<br><span class="ja-muted">発音・文法のアドバイスがここに表示されます。</span></div>';
+      dom['focus-list'].innerHTML = `<div class="empty-state">${t('focus_empty_html')}</div>`;
       return;
     }
 
+    const delTitle = escapeHtml(t('delete_title'));
     dom['focus-list'].innerHTML = items.map((f) => `
       <div class="focus-item ${f.mastered ? 'mastered' : ''}">
         <div class="focus-head">
           <div>
             <strong>${escapeHtml(f.topic)}</strong>
             <span class="tag tag-${f.category === 'grammar' ? 'grammar' : 'pronunciation'}" style="margin-left:6px;">
-              ${f.category === 'grammar' ? 'Grammaire / 文法' : 'Prononciation / 発音'}
+              ${escapeHtml(f.category === 'grammar' ? t('tag_grammar') : t('tag_pronunciation'))}
             </span>
           </div>
           <div style="display:flex; gap:6px;">
             <button type="button" class="btn btn-small ${f.mastered ? 'btn-accent' : 'btn-secondary'}" data-focus-toggle="${escapeHtml(f.id)}">
-              ${f.mastered ? '✅ Maîtrisé / 習得済み' : '⬜ À travailler'}
+              ${escapeHtml(f.mastered ? t('focus_mastered') : t('focus_todo'))}
             </button>
-            <button type="button" class="btn btn-small btn-danger" data-focus-del="${escapeHtml(f.id)}" title="Supprimer">🗑️</button>
+            <button type="button" class="btn btn-small btn-danger" data-focus-del="${escapeHtml(f.id)}" title="${delTitle}">🗑️</button>
           </div>
         </div>
         ${f.tipJa ? `<div class="vocab-ja" style="margin-top:6px;">${escapeHtml(f.tipJa)}</div>` : ''}
-        ${f.tipFr ? `<div class="vocab-example">${escapeHtml(f.tipFr)}</div>` : ''}
+        ${(!jaOnly && f.tipFr) ? `<div class="vocab-example">${escapeHtml(f.tipFr)}</div>` : ''}
       </div>`).join('');
   }
 
   function renderSessionsList() {
     const sessions = state.progress.sessions;
+    const jaOnly = isJaUi();
     if (sessions.length === 0) {
-      dom['sessions-list'].innerHTML =
-        '<div class="empty-state">Aucune séance archivée pour le moment.<br><span class="ja-muted">レッスン履歴はまだありません。</span></div>';
+      dom['sessions-list'].innerHTML = `<div class="empty-state">${t('sessions_empty_html')}</div>`;
       return;
     }
 
+    const delTitle = escapeHtml(t('delete_title'));
+    const dateLocale = jaOnly ? 'ja-JP' : 'fr-FR';
     dom['sessions-list'].innerHTML = sessions.map((s) => {
-      const dateStr = s.date ? new Date(s.date).toLocaleString('fr-FR', {
+      const dateStr = s.date ? new Date(s.date).toLocaleString(dateLocale, {
         year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-      }) : 'Date inconnue';
+      }) : t('date_unknown');
       const modeBadge = s.mode === 'live'
-        ? '<span class="tag tag-live">🎙️ Jarvis Live</span>'
-        : '<span class="tag tag-eco">💬 Mode Économique</span>';
+        ? `<span class="tag tag-live">${escapeHtml(t('mode_badge_live'))}</span>`
+        : `<span class="tag tag-eco">${escapeHtml(t('mode_badge_eco'))}</span>`;
       const chips = Array.isArray(s.vocabulary) && s.vocabulary.length > 0
         ? `<div class="vocab-chips">${s.vocabulary.map((v) => `<span class="vocab-chip">${escapeHtml(v.fr)} · ${escapeHtml(v.ja)}</span>`).join('')}</div>`
         : '';
+
+      const summaryHtml = jaOnly
+        ? `<p style="margin:8px 0 4px;">${escapeHtml(s.summaryJa || s.summaryFr || '')}</p>`
+        : `<p style="margin:8px 0 4px;">${escapeHtml(s.summaryFr)}</p>${s.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(s.summaryJa)}</p>` : ''}`;
+
+      const nextLine = jaOnly
+        ? (s.nextSuggestionJa || s.nextSuggestionFr || '')
+        : `${s.nextSuggestionFr || ''}${s.nextSuggestionJa ? ` (${s.nextSuggestionJa})` : ''}`.trim();
 
       return `
         <div class="session-item">
@@ -2332,14 +2447,11 @@
               ${modeBadge}
               <span class="badge">⏱️ ${formatDurationMMSS(s.durationSeconds)}</span>
             </div>
-            <button type="button" class="btn btn-small btn-danger" data-session-del="${escapeHtml(s.id)}" title="Supprimer">🗑️</button>
+            <button type="button" class="btn btn-small btn-danger" data-session-del="${escapeHtml(s.id)}" title="${delTitle}">🗑️</button>
           </div>
-          <p style="margin:8px 0 4px;">${escapeHtml(s.summaryFr)}</p>
-          ${s.summaryJa ? `<p class="ja-muted" style="margin:0;">${escapeHtml(s.summaryJa)}</p>` : ''}
+          ${summaryHtml}
           ${chips}
-          ${(s.nextSuggestionFr || s.nextSuggestionJa)
-            ? `<div class="vocab-example" style="margin-top:8px;">👉 ${escapeHtml(s.nextSuggestionFr)} ${s.nextSuggestionJa ? `(${escapeHtml(s.nextSuggestionJa)})` : ''}</div>`
-            : ''}
+          ${nextLine ? `<div class="vocab-example" style="margin-top:8px;">👉 ${escapeHtml(nextLine)}</div>` : ''}
         </div>`;
     }).join('');
   }
@@ -2393,7 +2505,7 @@
       dom['auth-user-box'].classList.remove('hidden');
 
       const display = (user.displayName || '').trim();
-      const firstName = display ? display.split(/\s+/)[0] : (user.email ? user.email.split('@')[0] : 'Compte');
+      const firstName = display ? display.split(/\s+/)[0] : (user.email ? user.email.split('@')[0] : t('auth_account_fallback'));
       dom['auth-user-name'].textContent = firstName;
 
       if (user.photoURL) {
@@ -2414,13 +2526,13 @@
     if (!badge) return;
     badge.classList.remove('is-syncing', 'is-error');
     if (status === 'syncing') {
-      badge.textContent = '⏳ Sync...';
+      badge.textContent = t('sync_syncing');
       badge.classList.add('is-syncing');
     } else if (status === 'error') {
-      badge.textContent = '⚠️ Sync locale';
+      badge.textContent = t('sync_error');
       badge.classList.add('is-error');
     } else {
-      badge.textContent = '☁️ Synchronisé';
+      badge.textContent = t('sync_synced');
     }
   }
 
@@ -2438,13 +2550,9 @@
       onCloudLoaded: async ({ settings, progress }) => {
         state.settings = settings || Memory.loadSettings();
         state.progress = progress || Memory.loadProgress();
-        refreshHeaderAndBanner();
-        updateEcoToolbarUI();
-        refreshUsageUI();
-        renderDashboard();
-        refreshPlacementUI();
+        applyUiLanguage(state.settings.uiLang || 'ja', { persist: false, syncCloud: false });
         await ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
-        showToast('☁️ Données synchronisées depuis le cloud / クラウドから同期しました', 'success');
+        showToast(t('toast_cloud_synced'), 'success');
       }
     });
   }
@@ -2454,9 +2562,12 @@
   /* -------------------------------------------------------------------------- */
 
   function populateVoicesDropdown() {
+    const currentVal = dom['setting-voice'].value || state.settings.voice || 'Aoede';
+    const jaOnly = isJaUi();
     dom['setting-voice'].innerHTML = Memory.VOICES
-      .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
+      .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(jaOnly ? (v.labelJa || v.label) : v.label)}</option>`)
       .join('');
+    dom['setting-voice'].value = Memory.VOICES.some((v) => v.id === currentVal) ? currentVal : 'Aoede';
   }
 
   function toggleBillingPaidFields() {
@@ -2525,7 +2636,7 @@
       await ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: true, syncCloud: true });
     }
     pushProfileToCloud();
-    showToast('Paramètres enregistrés dans votre navigateur. / 設定を保存しました。', 'success');
+    showToast(t('toast_settings_saved'), 'success');
   }
 
   function handleResetMonthlyUsage() {
@@ -2533,7 +2644,7 @@
     Usage.resetCurrentMonth();
     refreshUsageUI();
     pushUsageToCloud(true);
-    showToast('Compteur du mois réinitialisé à 0. / 今月のカウンターをリセットしました。', 'success');
+    showToast(t('toast_usage_reset'), 'success');
   }
 
   function handleExportJson() {
@@ -2548,7 +2659,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast('Progression exportée (.json) sans votre clé API.', 'success');
+    showToast(t('toast_exported'), 'success');
   }
 
   function handleImportFile(event) {
@@ -2560,17 +2671,13 @@
         const result = Memory.importProgressData(String(reader.result || ''));
         state.settings = result.settings;
         state.progress = result.progress;
+        applyUiLanguage(state.settings.uiLang || 'ja', { persist: false, syncCloud: false });
         openSettingsModal(); // Refresh modal fields with imported profile
-        refreshHeaderAndBanner();
-        updateEcoToolbarUI();
-        refreshUsageUI();
-        renderDashboard();
-        refreshPlacementUI();
         ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
         pushAllToCloud();
-        showToast('Progression importée avec succès ! / インポート完了しました。', 'success');
+        showToast(t('toast_imported'), 'success');
       } catch (err) {
-        showToast(err?.message || 'Erreur lors de l’importation.', 'error');
+        showToast(err?.message || t('toast_import_err'), 'error');
       } finally {
         dom['input-import-file'].value = '';
       }
@@ -2588,6 +2695,14 @@
     dom['tab-eco'].addEventListener('click', () => switchTab('eco'));
     dom['tab-progress'].addEventListener('click', () => switchTab('progress'));
 
+    // UI Language toggle (日本語 ↔ JP+FR)
+    dom['btn-ui-lang-ja'].addEventListener('click', () => {
+      applyUiLanguage('ja', { persist: true, syncCloud: true });
+    });
+    dom['btn-ui-lang-bi'].addEventListener('click', () => {
+      applyUiLanguage('bilingual', { persist: true, syncCloud: true });
+    });
+
     // Header & Banner Settings & Usage & Auth buttons
     dom['btn-usage-badge'].addEventListener('click', openUsageModal);
     dom['btn-open-settings'].addEventListener('click', openSettingsModal);
@@ -2596,20 +2711,20 @@
 
     dom['btn-auth-login'].addEventListener('click', async () => {
       if (!global.JarvisSync || !global.JarvisSync.isAvailable()) {
-        showToast('Connexion cloud indisponible hors ligne. / クラウド接続が利用できません。', 'error');
+        showToast(t('toast_cloud_offline'), 'error');
         return;
       }
       try {
         await global.JarvisSync.signInWithGoogle();
       } catch (err) {
-        showToast(err?.message || 'Erreur lors de la connexion Google.', 'error');
+        showToast(err?.message || t('toast_google_err'), 'error');
       }
     });
 
     dom['btn-auth-logout'].addEventListener('click', async () => {
       if (global.JarvisSync) {
         await global.JarvisSync.signOutUser();
-        showToast('Déconnecté. Le mode local reste actif. / ログアウトしました。', 'success');
+        showToast(t('toast_logged_out'), 'success');
       }
     });
 
@@ -2832,15 +2947,8 @@
 
   function init() {
     cacheDom();
-    populateVoicesDropdown();
-    refreshHeaderAndBanner();
-    refreshUsageUI();
-    updateLiveUI('idle');
-    updateEcoToolbarUI();
+    applyUiLanguage(state.settings.uiLang || 'ja', { persist: false, syncCloud: false });
     updateTimersUI();
-    updateFinishButtonsState();
-    renderDashboard();
-    refreshPlacementUI();
     ensureSuggestionsForLevel(state.settings.level, { forceLevelReset: false, syncCloud: false });
     bindEvents();
 

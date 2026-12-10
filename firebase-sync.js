@@ -90,6 +90,7 @@ function buildProfilePayload(settings) {
     monthlyCreditUsd: typeof s.monthlyCreditUsd === 'number' ? s.monthlyCreditUsd : 10.00,
     usdToEur: typeof s.usdToEur === 'number' ? s.usdToEur : 0.92,
     syncApiKey: includeKey,
+    uiLang: s.uiLang === 'bilingual' ? 'bilingual' : 'ja',
     apiKey: includeKey ? (s.apiKey || '') : '',
     updatedAt: new Date().toISOString()
   });
@@ -293,8 +294,9 @@ const JarvisSync = {
   },
 
   async signInWithGoogle() {
+    const tr = (key) => (window.JarvisI18n ? window.JarvisI18n.t(key) : key);
     if (!this.isAvailable()) {
-      throw new Error('Firebase indisponible (vérifiez votre connexion internet). / Firebaseに接続できません。');
+      throw new Error(tr('err_firebase_offline'));
     }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
@@ -315,7 +317,7 @@ const JarvisSync = {
       if (code === 'auth/popup-closed-by-user') {
         return null;
       }
-      throw new Error(err?.message || 'Échec de connexion Google.');
+      throw new Error(err?.message || tr('err_google_signin'));
     }
   },
 

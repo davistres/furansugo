@@ -9,6 +9,10 @@
   const WS_BASE =
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
+  function uiText(key, params) {
+    return global.JarvisI18n ? global.JarvisI18n.t(key, params) : key;
+  }
+
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
     let binary = '';
@@ -107,13 +111,13 @@
       } = options || {};
 
       if (!apiKey) {
-        throw new Error('Clé API Gemini manquante. / Gemini APIキーが必要です。');
+        throw new Error(uiText('err_api_key_missing'));
       }
       if (!global.isSecureContext && global.location.protocol === 'file:') {
-        throw new Error('AudioWorklet nécessite un serveur HTTP (localhost ou HTTPS / GitHub Pages).');
+        throw new Error(uiText('err_audioworklet_http'));
       }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Microphone non supporté par ce navigateur. / このブラウザはマイクに対応していません。');
+        throw new Error(uiText('err_mic_unsupported'));
       }
 
       this._disconnecting = false;
@@ -245,13 +249,13 @@
                   settled = true;
                   reject(err);
                 } else {
-                  this._emitError(err?.message || 'Erreur de traitement WebSocket');
+                  this._emitError(err?.message || uiText('err_live_ws_process'));
                 }
               });
           };
 
           ws.onerror = () => {
-            const msg = 'Impossible de se connecter à Gemini Live API. Vérifiez votre clé API et le modèle.';
+            const msg = uiText('err_live_ws_connect');
             if (!settled) {
               settled = true;
               reject(new Error(msg));
@@ -264,14 +268,14 @@
             const reason = closeEvent?.reason ? ` (${closeEvent.reason})` : '';
             if (!settled) {
               settled = true;
-              reject(new Error(`Connexion fermée avant initialisation${reason}`));
+              reject(new Error(uiText('err_live_ws_closed', { reason })));
               return;
             }
             if (!this._disconnecting) {
               const wasUnexpected = closeEvent.code !== 1000;
               this.disconnect({ silent: true });
               if (wasUnexpected) {
-                this._emitError(`Session interrompue (code ${closeEvent.code})${reason}`);
+                this._emitError(uiText('err_live_ws_interrupted', { code: closeEvent.code, reason }));
               } else {
                 this._emitState('idle');
               }
@@ -280,7 +284,7 @@
         });
       } catch (err) {
         this.disconnect({ silent: true });
-        this._emitError(err?.message || 'Erreur lors du démarrage de Jarvis Live.');
+        this._emitError(err?.message || uiText('err_live_start'));
         throw err;
       }
     }
@@ -301,7 +305,7 @@
       const msg = JSON.parse(textPayload);
 
       if (msg.error) {
-        throw new Error(msg.error.message || 'Erreur retournée par Gemini Live API');
+        throw new Error(msg.error.message || uiText('err_live_api'));
       }
 
       if (msg.setupComplete !== undefined) {

@@ -9,6 +9,10 @@
   const COOLDOWN_DAYS = 30;
   const SCENARIOS_CACHE_KEY = 'furansugo_jarvis_placement_scenarios_v1';
 
+  function uiText(key, params) {
+    return global.JarvisI18n ? global.JarvisI18n.t(key, params) : key;
+  }
+
   const BASE_SCENARIOS = [
     {
       id: 'placement_scenario_1',
@@ -214,10 +218,10 @@
 
   async function analyzePlacementTest({ apiKey, textModel, transcript, scenario, settings }) {
     if (!apiKey) {
-      throw new Error('Clé API Gemini manquante. / Gemini APIキーが設定されていません。');
+      throw new Error(uiText('err_api_key_missing'));
     }
     if (!Array.isArray(transcript) || transcript.length === 0) {
-      throw new Error('Aucun échange enregistré pour ce test de niveau. / 診断の会話履歴が空です。');
+      throw new Error(uiText('err_placement_empty'));
     }
 
     const model = textModel || 'gemini-4-hydrogen';
@@ -275,7 +279,7 @@
     });
 
     if (!res.ok) {
-      let msg = `Erreur API (${res.status})`;
+      let msg = uiText('err_api_status', { status: res.status });
       try {
         const errBody = await res.json();
         if (errBody?.error?.message) msg = errBody.error.message;
@@ -294,7 +298,7 @@
 
     const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
     if (!rawText) {
-      throw new Error('Réponse vide reçue lors de l’analyse du test.');
+      throw new Error(uiText('err_placement_empty_reply'));
     }
 
     const parsed = JSON.parse(stripJsonFences(rawText));

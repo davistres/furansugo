@@ -9,15 +9,19 @@
   const PROGRESS_KEY = 'furansugo_jarvis_progress_v1';
 
   const VOICES = [
-    { id: 'Aoede', label: 'Aoede — Douce & chaleureuse / 穏やかで温かい声' },
-    { id: 'Kore', label: 'Kore — Claire & posée / 明るく落ち着いた声' },
-    { id: 'Leda', label: 'Leda — Jeune & expressive / 表情豊かな声' },
-    { id: 'Zephyr', label: 'Zephyr — Naturelle & fluide / 自然でなめらかな声' },
-    { id: 'Puck', label: 'Puck — Dynamique & enjouée / 明るく元気な声' },
-    { id: 'Charon', label: 'Charon — Grave & rassurante / 低めで落ち着いた声' },
-    { id: 'Fenrir', label: 'Fenrir — Chaude & posée / 温かく芯のある声' },
-    { id: 'Orus', label: 'Orus — Ferme & articulée / はっきりした声' }
+    { id: 'Aoede', label: 'Aoede — Douce & chaleureuse / 穏やかで温かい声', labelJa: 'Aoede — 穏やかで温かい声' },
+    { id: 'Kore', label: 'Kore — Claire & posée / 明るく落ち着いた声', labelJa: 'Kore — 明るく落ち着いた声' },
+    { id: 'Leda', label: 'Leda — Jeune & expressive / 表情豊かな声', labelJa: 'Leda — 表情豊かな声' },
+    { id: 'Zephyr', label: 'Zephyr — Naturelle & fluide / 自然でなめらかな声', labelJa: 'Zephyr — 自然でなめらかな声' },
+    { id: 'Puck', label: 'Puck — Dynamique & enjouée / 明るく元気な声', labelJa: 'Puck — 明るく元気な声' },
+    { id: 'Charon', label: 'Charon — Grave & rassurante / 低めで落ち着いた声', labelJa: 'Charon — 低めで落ち着いた声' },
+    { id: 'Fenrir', label: 'Fenrir — Chaude & posée / 温かく芯のある声', labelJa: 'Fenrir — 温かく芯のある声' },
+    { id: 'Orus', label: 'Orus — Ferme & articulée / はっきりした声', labelJa: 'Orus — はっきりした声' }
   ];
+
+  function uiText(key, params) {
+    return global.JarvisI18n ? global.JarvisI18n.t(key, params) : key;
+  }
 
   const LEVEL_LABELS = {
     A0: { fr: 'A0 · Grand débutant', shortFr: 'A0', ja: '入門' },
@@ -59,7 +63,8 @@
       billingMode: 'paid', // 'free' | 'paid'
       monthlyCreditUsd: 10.00,
       usdToEur: 0.92,
-      syncApiKey: true
+      syncApiKey: true,
+      uiLang: 'ja' // 'ja' | 'bilingual'
     };
   }
 
@@ -107,7 +112,8 @@
         usdToEur: typeof parsed?.usdToEur === 'number' && parsed.usdToEur > 0
           ? parsed.usdToEur
           : defaults.usdToEur,
-        syncApiKey: typeof parsed?.syncApiKey === 'boolean' ? parsed.syncApiKey : defaults.syncApiKey
+        syncApiKey: typeof parsed?.syncApiKey === 'boolean' ? parsed.syncApiKey : defaults.syncApiKey,
+        uiLang: parsed?.uiLang === 'bilingual' ? 'bilingual' : 'ja'
       };
     } catch (_) {
       return defaults;
@@ -121,6 +127,7 @@
       ...(partial && typeof partial === 'object' ? partial : {})
     };
     next.level = normalizeLevel(next.level);
+    next.uiLang = next.uiLang === 'bilingual' ? 'bilingual' : 'ja';
     global.localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
     return next;
   }
@@ -280,10 +287,10 @@
 
   async function generateSessionSummary({ apiKey, textModel, transcript, durationSeconds, mode, settings, progress, activeSuggestions, clickedSuggestionIds }) {
     if (!apiKey) {
-      throw new Error('Clé API Gemini manquante. / Gemini APIキーが設定されていません。');
+      throw new Error(uiText('err_api_key_missing'));
     }
     if (!Array.isArray(transcript) || transcript.length === 0) {
-      throw new Error('La transcription de la séance est vide. / 会話履歴が空です。');
+      throw new Error(uiText('err_empty_transcript'));
     }
 
     const model = textModel || 'gemini-4-hydrogen';
@@ -346,7 +353,7 @@
     });
 
     if (!response.ok) {
-      let errMessage = `Erreur API (${response.status})`;
+      let errMessage = uiText('err_api_status', { status: response.status });
       try {
         const errBody = await response.json();
         if (errBody?.error?.message) errMessage = errBody.error.message;
@@ -366,7 +373,7 @@
     }
     const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
     if (!rawText) {
-      throw new Error('Réponse vide du modèle lors de la génération du bilan.');
+      throw new Error(uiText('err_empty_summary_reply'));
     }
 
     const parsed = JSON.parse(stripJsonFences(rawText));
@@ -581,7 +588,8 @@
         browserVoiceJa: settings.browserVoiceJa || '',
         billingMode: settings.billingMode || 'paid',
         monthlyCreditUsd: typeof settings.monthlyCreditUsd === 'number' ? settings.monthlyCreditUsd : 10.00,
-        usdToEur: typeof settings.usdToEur === 'number' ? settings.usdToEur : 0.92
+        usdToEur: typeof settings.usdToEur === 'number' ? settings.usdToEur : 0.92,
+        uiLang: settings.uiLang === 'bilingual' ? 'bilingual' : 'ja'
       },
       progress,
       usage: global.JarvisUsage ? global.JarvisUsage.exportUsageData() : null
@@ -593,11 +601,11 @@
     try {
       parsed = JSON.parse(rawJsonText);
     } catch (_) {
-      throw new Error('Fichier JSON invalide. / 無効なJSONファイルです。');
+      throw new Error(uiText('err_invalid_json'));
     }
 
     if (!parsed || typeof parsed !== 'object' || !parsed.progress || typeof parsed.progress !== 'object') {
-      throw new Error('Structure de sauvegarde non reconnue. / バックアップ形式が正しくありません。');
+      throw new Error(uiText('err_invalid_backup'));
     }
 
     const nextProgress = saveProgress(parsed.progress);
@@ -632,6 +640,9 @@
         usdToEur: typeof parsed.profile.usdToEur === 'number' && parsed.profile.usdToEur > 0
           ? parsed.profile.usdToEur
           : currentSettings.usdToEur,
+        uiLang: parsed.profile.uiLang === 'bilingual' || parsed.profile.uiLang === 'ja'
+          ? parsed.profile.uiLang
+          : currentSettings.uiLang,
         // Always keep existing local apiKey intact
         apiKey: currentSettings.apiKey
       });

@@ -9,6 +9,10 @@
   const CATALOG_CACHE_KEY = 'furansugo_jarvis_catalog_v1';
   const CEFR_LEVELS = ['A0', 'A1', 'A2', 'B1', 'B2', 'C1'];
 
+  function uiText(key, params) {
+    return global.JarvisI18n ? global.JarvisI18n.t(key, params) : key;
+  }
+
   const BASE_CATALOG = {
     A0: [
       {
@@ -567,7 +571,7 @@
     const lvl = normalizeLevel(level);
     const needed = Math.max(1, Math.min(5, Number(count) || 1));
     if (!apiKey) {
-      throw new Error('Clé API manquante pour générer de nouvelles suggestions.');
+      throw new Error(uiText('err_sugg_api_key'));
     }
 
     const model = textModel || 'gemini-4-hydrogen';
@@ -615,7 +619,7 @@
     });
 
     if (!res.ok) {
-      throw new Error(`Erreur génération suggestions (${res.status})`);
+      throw new Error(uiText('err_sugg_gen', { status: res.status }));
     }
 
     const data = await res.json();
